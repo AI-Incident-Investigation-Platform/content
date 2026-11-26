@@ -23,12 +23,13 @@ make run
 ## Контракты
 
 - [HTTP API](docs/endpoints.md) — маршруты и схемы.
+- [Устройство](docs/design.md) и [статус требований](docs/requirements.md).
 - `content.events`, `content.live`, `content.commands` — конверт `MessageV1`;
   запись событий вместе с данными через outbox из `aiip-kit`.
 - Очереди `content.projects-events` и `content.pdf-render` из
   `backend/messaging.md`; консьюмеры используют inbox из `aiip-kit`.
 - Права читаются через `DragonflyAccessChecker` из `aiip-kit`. Проверка
-  пользовательского JWT — `aud=content`.
+  пользовательского JWT — `aud=aiip`.
 
 ## Выкатка
 
@@ -45,7 +46,7 @@ KEDA держит 0–1 реплику по длине очереди `content.p
 
 Проект должен выдать `document.write` (PRJ-4), а `auth` — служебные токены
 (AUTH-4). Для экспорта отчёта `incidents` предоставляет
-`GET /internal/v1/investigations/{id}/report` со scope
-`incidents.reports.read`. Ответ содержит `report` и `incident`;
+`GET /internal/v1/investigations/{id}/report` со служебным токеном
+`aud=incidents` и правом `incidents.reports.read`. Ответ содержит `report` и `incident`;
 `content-pdf` использует данные отчёта и заголовок инцидента. Экспорт
 документа не требует этого endpoint.

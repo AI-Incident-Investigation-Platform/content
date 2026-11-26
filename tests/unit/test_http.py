@@ -8,6 +8,7 @@ from src.main import create_app
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="CNT-010")
 async def test_patch_requires_if_match_before_mutation() -> None:
     async def authenticate(_: str | None) -> Principal:
         return Principal(user_id=uuid4(), session_id=uuid4())

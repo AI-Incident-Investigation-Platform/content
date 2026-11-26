@@ -64,7 +64,9 @@ class File(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     __table_args__ = (
         CheckConstraint("size > 0 AND size <= 26214400", name="size"),
-        CheckConstraint("status IN ('pending','ready')", name="status"),
+        CheckConstraint(
+            "status IN ('pending','ready','deleting_pending','deleting_ready')", name="status"
+        ),
     )
 
 

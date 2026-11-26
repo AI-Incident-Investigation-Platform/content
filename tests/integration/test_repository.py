@@ -9,6 +9,7 @@ from src.core.db.repository import Repository
 
 
 @pytest.mark.asyncio
+@pytest.mark.case(id="CNT-001")
 async def test_document_version_and_quota_in_postgres() -> None:
     dsn = os.environ.get("CONTENT_TEST_DATABASE_URL")
     if dsn is None:

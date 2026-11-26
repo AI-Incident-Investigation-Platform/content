@@ -238,7 +238,11 @@ class Repository:
 
     async def delete_file(self, file: File) -> None:
         for scope, owner in (("project", file.project_id), ("user", file.uploaded_by)):
-            col = Quota.used_bytes if file.status == "ready" else Quota.reserved_bytes
+            col = (
+                Quota.used_bytes
+                if file.status in {"ready", "deleting_ready"}
+                else Quota.reserved_bytes
+            )
             await self.s.execute(
                 update(Quota)
                 .where(
@@ -256,8 +260,11 @@ class Repository:
                 await self.s.scalars(
                     select(File)
                     .where(
-                        File.status == "pending",
-                        File.created_at < datetime.now(UTC) - timedelta(days=1),
+                        (File.status.in_(("deleting_pending", "deleting_ready")))
+                        | (
+                            (File.status == "pending")
+                            & (File.created_at < datetime.now(UTC) - timedelta(days=1))
+                        ),
                     )
                     .limit(100)
                     .with_for_update(skip_locked=True)
@@ -281,3 +288,6 @@ class Repository:
         await self.s.execute(delete(Document).where(Document.project_id == project_id))
         await self.s.execute(delete(Quota).where(Quota.project_id == project_id))
         return files
+
+    async def list_project_files(self, project_id: UUID) -> list[File]:
+        return list((await self.s.scalars(select(File).where(File.project_id == project_id))).all())

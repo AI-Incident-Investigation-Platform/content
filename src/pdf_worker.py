@@ -4,7 +4,7 @@ import io
 import json
 from datetime import UTC, datetime
 from html import escape
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import aio_pika
 import httpx
@@ -15,7 +15,7 @@ from aiip_kit.messaging.topology import Destination, commands_exchange
 from aiip_kit.outbox.inbox import InboxGuard
 from aiip_kit.outbox.writer import OutboxWriter
 from aiip_kit.service_auth.provider import AuthServiceTokenProvider
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy.exc import SQLAlchemyError
@@ -137,21 +137,19 @@ class PdfWorker:
             )
             if len(data) > 26214400:
                 raise ValueError("PDF exceeds file size limit")
-            file_id = export_id
+            # Each delivery owns its object so a concurrent delivery cannot overwrite the result.
+            file_id = uuid4()
             key = f"projects/{project_id}/exports/{file_id}.pdf"
-            await self.storage.put(key, data, "application/pdf")
             async with self.sessions() as session, session.begin():
-                if not await self.guard.accept(session, "content.pdf_render", message):
-                    return
                 repo = Repository(session)
                 item = await repo.get_export(export_id, lock=True)
-                if item is None or item.status == "ready":
+                if item is None or item.status in {"ready", "failed"}:
                     return
                 if not await repo.reserve(
                     project_id, actor, len(data), self.project_limit, self.user_limit
                 ):
                     raise ValueError("quota exceeded")
-                file = File(
+                staged_file = File(
                     id=file_id,
                     project_id=project_id,
                     bucket=self.storage.bucket,
@@ -160,14 +158,43 @@ class PdfWorker:
                     mime="application/pdf",
                     size=len(data),
                     sha256=hashlib.sha256(data).hexdigest(),
-                    status="ready",
+                    status="pending",
                     uploaded_by=actor,
                 )
-                session.add(file)
-                await repo.release(file, ready=True)
-                item.status, item.file_id, item.finished_at = "ready", file_id, datetime.now(UTC)
-                await self._finished(session, message, item, file_id, None)
-        except (httpx.ConnectError, httpx.TimeoutException, BotoCoreError, SQLAlchemyError) as exc:
+                session.add(staged_file)
+            await self.storage.put(key, data, "application/pdf")
+            async with self.sessions() as session, session.begin():
+                repo = Repository(session)
+                item = await repo.get_export(export_id, lock=True)
+                file = await repo.get_file(file_id, lock=True)
+                if file is not None:
+                    if file.status != "pending":
+                        return
+                    if (
+                        item is None
+                        or item.status in {"ready", "failed"}
+                        or not await self.guard.accept(session, "content.pdf_render", message)
+                    ):
+                        file.status = "deleting_pending"
+                        return
+                    file.status = "ready"
+                    await repo.release(file, ready=True)
+                    item.status, item.file_id, item.finished_at = (
+                        "ready",
+                        file_id,
+                        datetime.now(UTC),
+                    )
+                    await self._finished(session, message, item, file_id, None)
+                    return
+            # Project cleanup removed the metadata while this attempt was uploading.
+            await self.storage.delete(key)
+        except (
+            httpx.ConnectError,
+            httpx.TimeoutException,
+            BotoCoreError,
+            ClientError,
+            SQLAlchemyError,
+        ) as exc:
             raise TransientError from exc
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code >= 500:
@@ -178,11 +205,10 @@ class PdfWorker:
 
     async def _fail(self, message: MessageV1, export_id: UUID, exc: Exception) -> None:
         async with self.sessions() as session, session.begin():
-            if not await self.guard.accept(session, "content.pdf_render", message):
-                return
             item = await Repository(session).get_export(export_id, lock=True)
             if item is not None and item.status not in {"ready", "failed"}:
-                await self.storage.delete(f"projects/{item.project_id}/exports/{export_id}.pdf")
+                if not await self.guard.accept(session, "content.pdf_render", message):
+                    return
                 item.status, item.error, item.finished_at = (
                     "failed",
                     str(exc)[:500],

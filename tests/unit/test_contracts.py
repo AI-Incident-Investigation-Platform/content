@@ -7,16 +7,19 @@ from src.api.schemas import DocumentCreate, DocumentPatch, UploadCreate
 from src.pdf_worker import format_report_payload, render_pdf
 
 
+@pytest.mark.case(id="CNT-005")
 def test_document_body_is_limited_to_one_mib() -> None:
     with pytest.raises(ValidationError):
         DocumentCreate(kind="note", title="test", body="x" * (1048576 + 1))
 
 
+@pytest.mark.case(id="CNT-006")
 def test_empty_document_patch_is_rejected() -> None:
     with pytest.raises(ValidationError):
         DocumentPatch()
 
 
+@pytest.mark.case(id="CNT-007")
 def test_upload_rejects_excess_size_and_unsupported_mime() -> None:
     project_id = uuid4()
     with pytest.raises(ValidationError):
@@ -37,12 +40,14 @@ def test_upload_rejects_excess_size_and_unsupported_mime() -> None:
         )
 
 
+@pytest.mark.case(id="CNT-008")
 def test_pdf_render_is_real_pdf_and_enforces_page_limit() -> None:
     assert render_pdf("Title", "hello").startswith(b"%PDF-")
     with pytest.raises(ValueError, match="page limit"):
         render_pdf("Title", "\n".join("line" for _ in range(300)), max_pages=1)
 
 
+@pytest.mark.case(id="CNT-009")
 def test_incidents_internal_report_payload_is_unwrapped_for_pdf() -> None:
     project_id = uuid4()
     payload = {

@@ -2,12 +2,12 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from aiip_kit.access.model import Principal
-from aiip_kit.errors import TransientError
+from aiip_kit.errors import DependencyUnavailableError, TransientError
 from aiip_kit.messaging.message import Actor, MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.outbox.inbox import InboxGuard
 from aiip_kit.outbox.writer import OutboxWriter
-from botocore.exceptions import BotoCoreError
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.api.schemas import DocumentCreate, DocumentPatch, ExportCreate, UploadCreate
@@ -328,17 +328,28 @@ class ContentService:
         return {"id": file_id, "upload_url": url, "headers": headers, "expires_at": expires}
 
     async def complete_upload(self, principal: Principal, file_id: UUID) -> dict:
+        async with self.sessions() as session:
+            file = await Repository(session).get_file(file_id)
+            if file is None or file.uploaded_by != principal.user_id:
+                raise Missing
+            project_id, key, size, sha256 = (
+                file.project_id,
+                file.key,
+                file.size,
+                file.sha256,
+            )
+            status = file.status
+        await self._require(principal, project_id, "document.write")
+        if status == "pending" and not await self.storage.verify(key, size, sha256):
+            raise Conflict("uploaded object size or SHA-256 differs")
         async with self.sessions() as session, session.begin():
             repo = Repository(session)
             file = await repo.get_file(file_id, lock=True)
-            if file is None:
+            if file is None or file.uploaded_by != principal.user_id:
                 raise Missing
-            if file.uploaded_by != principal.user_id:
+            if file.status in {"deleting_pending", "deleting_ready"}:
                 raise Missing
-            await self._require(principal, file.project_id, "document.write")
             if file.status == "pending":
-                if not await self.storage.verify(file.key, file.size, file.sha256):
-                    raise Conflict("uploaded object size or SHA-256 differs")
                 file.status = "ready"
                 await repo.release(file, ready=True)
                 if file.target_type and file.target_id:
@@ -386,22 +397,41 @@ class ContentService:
                 if any(a.target_type in {"incident", "review"} for a in attachments)
                 else "project.read"
             )
-            await self._require(principal, file.project_id, permission)
-            url, expires = await self.storage.download_url(file.key)
-            return {"url": url, "expires_at": expires}
+            project_id, key = file.project_id, file.key
+        await self._require(principal, project_id, permission)
+        url, expires = await self.storage.download_url(key)
+        return {"url": url, "expires_at": expires}
 
     async def delete_file(self, principal: Principal, file_id: UUID) -> None:
+        async with self.sessions() as session:
+            file = await Repository(session).get_file(file_id)
+            if file is None:
+                raise Missing
+            project_id, uploader = file.project_id, file.uploaded_by
+        if uploader != principal.user_id:
+            await self._require(principal, project_id, "document.write")
         async with self.sessions() as session, session.begin():
             repo = Repository(session)
             file = await repo.get_file(file_id, lock=True)
             if file is None:
                 raise Missing
-            if file.uploaded_by != principal.user_id:
-                await self._require(principal, file.project_id, "document.write")
             attachments = await repo.list_attachments(file_id)
             if any(a.target_type in {"incident", "review"} for a in attachments):
                 raise Conflict("incident and review attachments are immutable")
-            await self.storage.delete(file.key)
+            if file.status == "ready":
+                file.status = "deleting_ready"
+            elif file.status == "pending":
+                file.status = "deleting_pending"
+            key = file.key
+        try:
+            await self.storage.delete(key)
+        except (BotoCoreError, ClientError) as exc:
+            raise DependencyUnavailableError("s3") from exc
+        async with self.sessions() as session, session.begin():
+            repo = Repository(session)
+            file = await repo.get_file(file_id, lock=True)
+            if file is None:
+                return
             await repo.delete_file(file)
             await self._event(
                 session,
@@ -425,7 +455,7 @@ class ContentService:
     ) -> None:
         async with self.sessions() as session, session.begin():
             repo = Repository(session)
-            file = await repo.get_file(file_id)
+            file = await repo.get_file(file_id, lock=True)
             if file is None or file.status != "ready":
                 raise Missing
             permission = {
@@ -507,22 +537,41 @@ class ContentService:
         async with self.sessions() as session, session.begin():
             repo = Repository(session)
             files = await repo.pending_expired()
-            for file in files:
-                await self.storage.delete(file.key)
+            pending = [(file.id, file.key) for file in files]
+            for expired in files:
+                if expired.status == "pending":
+                    expired.status = "deleting_pending"
+        deleted = 0
+        for file_id, key in pending:
+            try:
+                await self.storage.delete(key)
+            except BotoCoreError, ClientError:
+                continue
+            async with self.sessions() as session, session.begin():
+                repo = Repository(session)
+                file = await repo.get_file(file_id, lock=True)
+                if file is None:
+                    continue
+                if file.status not in {"deleting_pending", "deleting_ready"}:
+                    continue
                 await repo.delete_file(file)
-            return len(files)
+                deleted += 1
+        return deleted
 
     async def project_deleting(self, message: MessageV1) -> None:
         project_id = UUID(message.data["project_id"])
+        async with self.sessions() as session:
+            files = await Repository(session).list_project_files(project_id)
+            keys = [file.key for file in files]
+        for key in keys:
+            try:
+                await self.storage.delete(key)
+            except (BotoCoreError, ClientError) as exc:
+                raise TransientError from exc
         async with self.sessions() as session, session.begin():
             if not await self.inbox.accept(session, "content.project_deleting", message):
                 return
-            files = await Repository(session).delete_project(project_id)
-            for file in files:
-                try:
-                    await self.storage.delete(file.key)
-                except BotoCoreError as exc:
-                    raise TransientError from exc
+            await Repository(session).delete_project(project_id)
             ack = message.caused(
                 "cleanup.completed",
                 "content",
