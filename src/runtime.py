@@ -62,7 +62,7 @@ sessions = async_sessionmaker(engine, expire_on_commit=False)
 http = httpx.AsyncClient(timeout=5)
 redis = Redis.from_url(cfg.cache_url, decode_responses=True)
 keys = JwksKeys(http, f"{cfg.auth_url.rstrip('/')}/.well-known/jwks.json")
-authenticator = JwtUserAuthenticator(keys)
+authenticator = JwtUserAuthenticator(keys, redis)
 tokens = AuthServiceTokenProvider(http, cfg.auth_url, cfg.auth_client_id, cfg.auth_client_secret)
 source = HttpAclSource(
     http, cfg.projects_url, lambda: tokens.token("projects", ["projects.acl.read"])

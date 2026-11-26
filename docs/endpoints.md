@@ -1,6 +1,7 @@
 # HTTP API
 
-Prefix: `/api/v1`. User Bearer JWT required. Errors: `401` no session,
+Prefix: `/api/v1`. A user Bearer JWT for audience `aiip` and a live session
+in Dragonfly are required. Errors: `401` no session,
 `403` no permission, `404` absent object/project, `409` immutable attachment
 or quota, `412` stale document version, `422` bad input, `503` dependency.
 
