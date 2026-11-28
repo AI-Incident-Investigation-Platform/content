@@ -1,0 +1,65 @@
+[[scenario]]
+id = "CNT-001"
+title = "Версии документа и квоты сохраняются в PostgreSQL"
+layer = "integration"
+domain = "repository"
+
+[[scenario]]
+id = "CNT-002"
+title = "Параллельные доставки PDF используют разные объекты"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-003"
+title = "Проверка объекта не держит блокировку файла"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-004"
+title = "Удаление после сбоя S3 сохраняет метаданные и квоту до повтора"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-005"
+title = "Тело документа ограничено одним МиБ"
+layer = "unit"
+domain = "contracts"
+
+[[scenario]]
+id = "CNT-006"
+title = "Пустая правка документа отклоняется"
+layer = "unit"
+domain = "contracts"
+
+[[scenario]]
+id = "CNT-007"
+title = "Загрузка ограничивает размер и тип файла"
+layer = "unit"
+domain = "contracts"
+
+[[scenario]]
+id = "CNT-008"
+title = "Рендер создаёт PDF и ограничивает число страниц"
+layer = "unit"
+domain = "contracts"
+
+[[scenario]]
+id = "CNT-009"
+title = "Экспорт читает RCA только своего проекта"
+layer = "unit"
+domain = "contracts"
+
+[[scenario]]
+id = "CNT-010"
+title = "Правка документа требует If-Match"
+layer = "unit"
+domain = "http"
+
+[[scenario]]
+id = "CNT-011"
+title = "Пользовательский JWT требует аудиторию aiip и живую сессию"
+layer = "unit"
+domain = "user_auth"
