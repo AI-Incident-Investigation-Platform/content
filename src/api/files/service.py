@@ -39,6 +39,8 @@ class FilesService:
             )
         file_id = uuid4()
         key = upload_key(data.project_id, file_id)
+        if await self.uow.projects.lock_project(data.project_id) is not None:
+            raise Missing
         if data.target and data.target.type == "document":
             await self._check_document(data.project_id, data.target.id)
         if not await self.uow.quotas.reserve(
@@ -81,6 +83,8 @@ class FilesService:
             snapshot.key, snapshot.size, snapshot.sha256
         ):
             raise Conflict("uploaded object size or SHA-256 differs")
+        if await self.uow.projects.lock_project(snapshot.project_id) is not None:
+            raise Missing
         file = await self.uow.files.get_file(file_id, lock=True)
         if file is None or file.uploaded_by != principal.user_id:
             raise Missing

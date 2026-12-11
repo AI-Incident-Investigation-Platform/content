@@ -12,6 +12,7 @@ from src.core.db.models.content import (
     IdempotencyKey,
     Quota,
 )
+from src.core.db.models.project_tombstone import ProjectTombstone
 
 inbox = inbox_table(Base.metadata)
 outbox = outbox_table(Base.metadata)
@@ -26,6 +27,7 @@ __all__ = [
     "Export",
     "File",
     "IdempotencyKey",
+    "ProjectTombstone",
     "Quota",
     "inbox",
     "outbox",

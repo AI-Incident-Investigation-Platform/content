@@ -123,6 +123,9 @@ class PdfService:
             # Each delivery owns its object so a concurrent delivery cannot overwrite the result.
             file_id = uuid4()
             key = export_key(project_id, file_id)
+            if await self.uow.projects.lock_project(project_id) is not None:
+                await self.uow.rollback()
+                return
             item = await self.uow.exports.get_export(export_id, lock=True)
             if item is None or item.status in {"ready", "failed"}:
                 await self.uow.rollback()

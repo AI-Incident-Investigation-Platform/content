@@ -65,6 +65,12 @@ layer = "unit"
 domain = "user_auth"
 
 [[scenario]]
+id = "CNT-012"
+title = "Удаление проекта дожидается истечения ссылок и подтверждает очистку только после S3"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
 id = "CNT-013"
 title = "Ошибка квоты пользователя при PDF-экспорте отменяет резерв квоты проекта"
 layer = "integration"

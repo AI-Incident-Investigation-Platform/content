@@ -31,6 +31,8 @@ class DocumentsService:
         self, principal: Principal, project_id: UUID, data: DocumentCreateData
     ) -> DocumentData:
         await self._access.require(principal, project_id, "document.write")
+        if await self.uow.projects.lock_project(project_id) is not None:
+            raise Missing
         doc = await self.uow.documents.create_document(
             project_id, principal.user_id, data.kind, data.title, data.body, list(data.links)
         )

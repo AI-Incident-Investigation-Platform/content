@@ -1,9 +1,13 @@
 import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 import boto3
 from botocore.client import Config
+from botocore.exceptions import ClientError
+
+from src.core.s3.keys import project_prefix
 
 UPLOAD_URL_TTL_SECONDS = 900
 
@@ -86,3 +90,21 @@ class ObjectStorage:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+
+    async def delete_project_objects(self, project_id: UUID) -> None:
+        def remove() -> None:
+            prefix = project_prefix(project_id)
+            while True:
+                page = self.client.list_objects_v2(Bucket=self.bucket, Prefix=prefix, MaxKeys=100)
+                keys = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
+                if not keys:
+                    return
+                result = self.client.delete_objects(
+                    Bucket=self.bucket, Delete={"Objects": keys, "Quiet": True}
+                )
+                if result.get("Errors"):
+                    raise ClientError(
+                        {"Error": {"Code": "ProjectObjectsNotDeleted"}}, "DeleteObjects"
+                    )
+
+        await asyncio.to_thread(remove)

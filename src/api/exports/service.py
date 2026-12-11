@@ -21,6 +21,8 @@ class ExportsService:
         self, principal: Principal, project_id: UUID, data: ExportCreateData
     ) -> ExportDTO:
         await self._access.require(principal, project_id, "report.read")
+        if await self.uow.projects.lock_project(project_id) is not None:
+            raise Missing
         if data.kind == "document":
             doc = await self.uow.documents.get_document(data.target_id)
             if doc is None or doc.project_id != project_id:

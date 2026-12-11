@@ -1,5 +1,6 @@
 import asyncio
 import os
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -7,23 +8,25 @@ import httpx
 import pytest
 from aiip_kit.access.checker import DragonflyAccessChecker
 from aiip_kit.access.model import Principal
-from aiip_kit.errors import DependencyUnavailableError
+from aiip_kit.errors import DependencyUnavailableError, TransientError
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.service_auth.provider import AuthServiceTokenProvider
 from botocore.exceptions import BotoCoreError
 from dishka import Provider, Scope, make_async_container
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
+from src.api.exc.content import Missing
+from src.api.files.dto import UploadCreateData
 from src.api.files.service import FilesService
 from src.core.config import cfg
-from src.core.db.models import Export, File, Quota
+from src.core.db.models import Export, File, ProjectTombstone, Quota, outbox
 from src.core.db.uow import UnitOfWork
 from src.core.di.database import DatabaseProvider
 from src.core.di.security import SecurityProvider
 from src.core.di.services import PdfProvider
 from src.core.messaging.service import ContentEvents
-from src.core.storage import ObjectStorage
+from src.core.storage import UPLOAD_URL_TTL_SECONDS, ObjectStorage
 from src.worker.cleanup.service import CleanupService
 from src.worker.pdf.service import PdfService
 
@@ -284,5 +287,83 @@ async def test_delete_retries_after_s3_failure_without_losing_metadata_or_quota(
             assert await session.get(File, file_id) is None
             assert quota is not None and (quota.used_bytes, quota.reserved_bytes) == (0, 0)
         assert storage.deleted == [key]
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="CNT-012")
+async def test_project_cleanup_waits_for_upload_links_and_acks_only_after_storage_cleanup() -> None:
+    dsn = os.environ.get("CONTENT_TEST_DATABASE_URL")
+    if dsn is None:
+        pytest.skip("CONTENT_TEST_DATABASE_URL required")
+    assert dsn.split("?")[0].endswith("/content_test")
+    project_id = uuid4()
+    principal = Principal(user_id=uuid4(), session_id=uuid4())
+    deletion = MessageV1.event(
+        "project.deleting",
+        "projects",
+        {"project_id": str(project_id), "lifecycle_version": 2},
+        project_id=project_id,
+        lifecycle_version=2,
+    )
+    removed: list[UUID] = []
+
+    class CleanupStorage:
+        fail = True
+
+        async def delete_project_objects(self, target: UUID) -> None:
+            if self.fail:
+                raise BotoCoreError()
+            removed.append(target)
+
+    engine = create_async_engine(dsn)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    storage = CleanupStorage()
+    acks = (
+        select(func.count())
+        .select_from(outbox)
+        .where(
+            outbox.c.body["type"].astext == "cleanup.completed",
+            outbox.c.body["project_id"].astext == str(project_id),
+        )
+    )
+    try:
+        async with sessions() as session:
+            cleanup = CleanupService(UnitOfWork(session), cast(ObjectStorage, storage))
+            with pytest.raises(TransientError):
+                await cleanup.project_deleting(deletion)
+        async with sessions() as session:
+            with pytest.raises(Missing):
+                await files_service(UnitOfWork(session), storage).create_upload(
+                    principal,
+                    UploadCreateData(
+                        project_id=project_id,
+                        file_name="test.txt",
+                        mime="text/plain",
+                        size=10,
+                        sha256="a" * 64,
+                    ),
+                )
+        async with sessions.begin() as session:
+            tombstone = await session.get(ProjectTombstone, project_id)
+            assert tombstone is not None
+            tombstone.deleting_since = datetime.now(UTC) - timedelta(
+                seconds=UPLOAD_URL_TTL_SECONDS + 1
+            )
+        async with sessions() as session:
+            cleanup = CleanupService(UnitOfWork(session), cast(ObjectStorage, storage))
+            with pytest.raises(TransientError):
+                await cleanup.project_deleting(deletion)
+        async with sessions() as session:
+            assert await session.scalar(acks) == 0
+        storage.fail = False
+        for _ in range(2):
+            async with sessions() as session:
+                cleanup = CleanupService(UnitOfWork(session), cast(ObjectStorage, storage))
+                await cleanup.project_deleting(deletion)
+        assert removed and set(removed) == {project_id}
+        async with sessions() as session:
+            assert await session.scalar(acks) == 1
     finally:
         await engine.dispose()

@@ -1,12 +1,13 @@
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
 
 from aiip_kit.errors import TransientError
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from botocore.exceptions import BotoCoreError, ClientError
 
+from src.core.db.models import ProjectTombstone
 from src.core.db.uow import UnitOfWork
-from src.core.storage import ObjectStorage
+from src.core.storage import UPLOAD_URL_TTL_SECONDS, ObjectStorage
 
 
 class CleanupService:
@@ -38,15 +39,34 @@ class CleanupService:
         return deleted
 
     async def project_deleting(self, message: MessageV1) -> None:
-        project_id = UUID(message.data["project_id"])
-        files = await self.uow.projects.list_project_files(project_id)
-        keys = [file.key for file in files]
-        await self.uow.rollback()
-        for key in keys:
-            try:
-                await self._storage.delete(key)
-            except (BotoCoreError, ClientError) as exc:
-                raise TransientError from exc
+        project_id = message.project_id
+        version = message.lifecycle_version
+        if (
+            project_id is None
+            or version is None
+            or message.producer != "projects"
+            or message.data.get("project_id") != str(project_id)
+            or message.data.get("lifecycle_version") != version
+        ):
+            raise ValueError("Некорректное событие удаления проекта")
+        tombstone = await self.uow.projects.lock_project(project_id)
+        now = datetime.now(UTC)
+        if tombstone is None:
+            tombstone = ProjectTombstone(
+                project_id=project_id, lifecycle_version=version, deleting_since=now
+            )
+            self.uow.projects.add_tombstone(tombstone)
+        elif tombstone.lifecycle_version != version:
+            await self.uow.rollback()
+            return
+        not_before = tombstone.deleting_since + timedelta(seconds=UPLOAD_URL_TTL_SECONDS)
+        await self.uow.commit()
+        if now < not_before:
+            raise TransientError
+        try:
+            await self._storage.delete_project_objects(project_id)
+        except (BotoCoreError, ClientError) as exc:
+            raise TransientError from exc
         if not await self.uow.accept_message("content.project_deleting", message):
             await self.uow.rollback()
             return
@@ -56,7 +76,7 @@ class CleanupService:
             "content",
             {
                 "project_id": str(project_id),
-                "lifecycle_version": message.data["lifecycle_version"],
+                "lifecycle_version": version,
                 "participant": "content",
             },
             kind="command",
