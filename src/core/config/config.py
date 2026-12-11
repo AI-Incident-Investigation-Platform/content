@@ -24,6 +24,7 @@ class Service(BaseModel):
     version: str = "dev"
     port: int = 8008
     bind_host: str = "0.0.0.0"
+    allowed_origins: frozenset[str] = frozenset({"http://localhost", "https://localhost"})
     project_quota_bytes: int = 1073741824
     user_quota_bytes: int = 268435456
 
