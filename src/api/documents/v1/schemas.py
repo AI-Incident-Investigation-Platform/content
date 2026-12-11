@@ -1,7 +1,8 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 DocumentKind = Literal["runbook", "postmortem", "note"]
 TargetType = Literal["service", "incident"]
@@ -30,32 +31,41 @@ class DocumentPatch(BaseModel):
         return self
 
 
-class UploadTarget(BaseModel):
-    type: Literal["incident", "review", "document"]
+class DocumentSummaryResponse(BaseModel):
     id: UUID
-
-
-class UploadCreate(BaseModel):
     project_id: UUID
-    file_name: str = Field(min_length=1, max_length=255)
-    mime: str = Field(min_length=1, max_length=128)
-    size: int = Field(gt=0, le=26214400)
-    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
-    target: UploadTarget | None = None
-
-    @field_validator("mime")
-    @classmethod
-    def allowed_mime(cls, value: str) -> str:
-        if value.startswith("image/") or value in {
-            "application/pdf",
-            "text/plain",
-            "text/markdown",
-        }:
-            return value
-        raise ValueError("unsupported mime")
+    kind: str
+    title: str
+    version: int
+    updated_by: UUID
+    updated_at: datetime
 
 
-class ExportCreate(BaseModel):
-    kind: Literal["investigation_report", "document"]
+class DocumentLinkResponse(BaseModel):
+    target_type: str
     target_id: UUID
-    format: Literal["pdf"]
+
+
+class DocumentResponse(DocumentSummaryResponse):
+    body: str
+    links: tuple[DocumentLinkResponse, ...]
+    created_by: UUID
+    created_at: datetime
+
+
+class DocumentPageResponse(BaseModel):
+    items: tuple[DocumentSummaryResponse, ...]
+    next_cursor: str | None
+
+
+class DocumentVersionResponse(BaseModel):
+    document_id: UUID
+    version: int
+    title: str
+    body: str
+    author_id: UUID
+    created_at: datetime
+
+
+class DocumentVersionsResponse(BaseModel):
+    items: tuple[DocumentVersionResponse, ...]

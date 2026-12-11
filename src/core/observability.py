@@ -41,7 +41,7 @@ def setup_logging() -> None:
     root.setLevel(logging.INFO)
 
 
-def setup_observability(app: FastAPI, engine: AsyncEngine, otlp_endpoint: str | None) -> None:
+def setup_http_observability(app: FastAPI) -> None:
     @app.middleware("http")
     async def metrics(request: Request, call_next):
         start = time.monotonic()
@@ -57,12 +57,21 @@ def setup_observability(app: FastAPI, engine: AsyncEngine, otlp_endpoint: str | 
     async def metrics_endpoint() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    if otlp_endpoint:
-        provider = TracerProvider()
-        provider.add_span_processor(
-            BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{otlp_endpoint.rstrip('/')}/v1/traces"))
-        )
-        trace.set_tracer_provider(provider)
-        FastAPIInstrumentor.instrument_app(app, excluded_urls="/health,/ready,/metrics")
-        SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine)
-        HTTPXClientInstrumentor().instrument()
+
+def setup_tracing(app: FastAPI, otlp_endpoint: str | None) -> TracerProvider | None:
+    if not otlp_endpoint:
+        return None
+    provider = TracerProvider()
+    provider.add_span_processor(
+        BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{otlp_endpoint.rstrip('/')}/v1/traces"))
+    )
+    trace.set_tracer_provider(provider)
+    FastAPIInstrumentor.instrument_app(
+        app, excluded_urls="/health,/ready,/metrics", tracer_provider=provider
+    )
+    HTTPXClientInstrumentor().instrument(tracer_provider=provider)
+    return provider
+
+
+def instrument_database(engine: AsyncEngine, tracer: TracerProvider) -> None:
+    SQLAlchemyInstrumentor().instrument(engine=engine.sync_engine, tracer_provider=tracer)

@@ -63,3 +63,9 @@ id = "CNT-011"
 title = "Пользовательский JWT требует аудиторию aiip и живую сессию"
 layer = "unit"
 domain = "user_auth"
+
+[[scenario]]
+id = "CNT-013"
+title = "Ошибка квоты пользователя при PDF-экспорте отменяет резерв квоты проекта"
+layer = "integration"
+domain = "storage_transactions"

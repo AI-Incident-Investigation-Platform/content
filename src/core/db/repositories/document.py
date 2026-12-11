@@ -1,0 +1,159 @@
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.core.db.models import (
+    Attachment,
+    AuditEvent,
+    Document,
+    DocumentLink,
+    DocumentVersion,
+)
+
+
+class DocumentRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.s = session
+
+    async def get_document(self, document_id: UUID) -> Document | None:
+        return await self.s.get(Document, document_id)
+
+    async def get_version(self, document_id: UUID, version: int) -> DocumentVersion | None:
+        return await self.s.get(DocumentVersion, (document_id, version))
+
+    async def list_versions(self, document_id: UUID) -> list[DocumentVersion]:
+        return list(
+            (
+                await self.s.scalars(
+                    select(DocumentVersion)
+                    .where(DocumentVersion.document_id == document_id)
+                    .order_by(DocumentVersion.version.desc())
+                )
+            ).all()
+        )
+
+    async def list_links(self, document_id: UUID) -> list[DocumentLink]:
+        return list(
+            (
+                await self.s.scalars(
+                    select(DocumentLink).where(DocumentLink.document_id == document_id)
+                )
+            ).all()
+        )
+
+    async def list_documents(
+        self,
+        project_id: UUID,
+        kind: str | None,
+        target_type: str | None,
+        target_id: UUID | None,
+        cursor: UUID | None,
+    ) -> list[Document]:
+        query = select(Document).where(Document.project_id == project_id)
+        if kind:
+            query = query.where(Document.kind == kind)
+        if target_type and target_id:
+            query = query.join(DocumentLink).where(
+                DocumentLink.target_type == target_type, DocumentLink.target_id == target_id
+            )
+        if cursor:
+            query = query.where(Document.id > cursor)
+        return list((await self.s.scalars(query.order_by(Document.id).limit(51))).all())
+
+    async def create_document(
+        self,
+        project_id: UUID,
+        actor: UUID,
+        kind: str,
+        title: str,
+        body: str,
+        links: list[tuple[str, UUID]],
+    ) -> Document:
+        doc = Document(
+            id=uuid4(),
+            project_id=project_id,
+            kind=kind,
+            title=title,
+            current_version=1,
+            created_by=actor,
+            updated_by=actor,
+        )
+        self.s.add(doc)
+        self.s.add(
+            DocumentVersion(document_id=doc.id, version=1, title=title, body=body, author_id=actor)
+        )
+        for target_type, target_id in links:
+            self.s.add(
+                DocumentLink(document_id=doc.id, target_type=target_type, target_id=target_id)
+            )
+        await self.s.flush()
+        return doc
+
+    async def patch_document(
+        self, doc: Document, expected: int, actor: UUID, title: str | None, body: str | None
+    ) -> bool:
+        old = await self.get_version(doc.id, expected)
+        if old is None:
+            return False
+        result = await self.s.execute(
+            update(Document)
+            .where(Document.id == doc.id, Document.current_version == expected)
+            .values(
+                title=title or doc.title,
+                current_version=expected + 1,
+                updated_by=actor,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        if getattr(result, "rowcount", 0) != 1:
+            return False
+        self.s.add(
+            DocumentVersion(
+                document_id=doc.id,
+                version=expected + 1,
+                title=title or old.title,
+                body=body if body is not None else old.body,
+                author_id=actor,
+            )
+        )
+        await self.s.flush()
+        await self.s.refresh(doc)
+        return True
+
+    async def delete_document(self, doc: Document, actor: UUID) -> None:
+        self.s.add(
+            AuditEvent(
+                project_id=doc.project_id,
+                actor_id=actor,
+                action="document.deleted",
+                resource_id=doc.id,
+                data={"version": doc.current_version},
+            )
+        )
+        await self.s.execute(
+            delete(Attachment).where(
+                Attachment.target_type == "document", Attachment.target_id == doc.id
+            )
+        )
+        await self.s.delete(doc)
+
+    async def add_link(self, doc_id: UUID, target_type: str, target_id: UUID) -> bool:
+        result = await self.s.execute(
+            insert(DocumentLink)
+            .values(document_id=doc_id, target_type=target_type, target_id=target_id)
+            .on_conflict_do_nothing()
+        )
+        return getattr(result, "rowcount", 0) == 1
+
+    async def remove_link(self, doc_id: UUID, target_type: str, target_id: UUID) -> bool:
+        result = await self.s.execute(
+            delete(DocumentLink).where(
+                DocumentLink.document_id == doc_id,
+                DocumentLink.target_type == target_type,
+                DocumentLink.target_id == target_id,
+            )
+        )
+        return getattr(result, "rowcount", 0) == 1

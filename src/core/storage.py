@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 import boto3
 from botocore.client import Config
 
+UPLOAD_URL_TTL_SECONDS = 900
+
 
 class ObjectStorage:
     def __init__(
@@ -31,14 +33,22 @@ class ObjectStorage:
             config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
         )
 
+    def close(self) -> None:
+        self.public_client.close()
+        self.client.close()
+
     async def upload_url(self, key: str, mime: str) -> tuple[str, dict[str, str], datetime]:
         url = await asyncio.to_thread(
             self.public_client.generate_presigned_url,
             "put_object",
             Params={"Bucket": self.bucket, "Key": key, "ContentType": mime},
-            ExpiresIn=900,
+            ExpiresIn=UPLOAD_URL_TTL_SECONDS,
         )
-        return url, {"Content-Type": mime}, datetime.now(UTC) + timedelta(minutes=15)
+        return (
+            url,
+            {"Content-Type": mime},
+            datetime.now(UTC) + timedelta(seconds=UPLOAD_URL_TTL_SECONDS),
+        )
 
     async def download_url(self, key: str) -> tuple[str, datetime]:
         url = await asyncio.to_thread(

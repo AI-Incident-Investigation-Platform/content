@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from src.core.db.models import Base
-from src.core.db.repository import Repository
+from src.core.db.uow import UnitOfWork
 
 
 @pytest.mark.asyncio
@@ -25,15 +25,17 @@ async def test_document_version_and_quota_in_postgres() -> None:
             transaction = await connection.begin()
             try:
                 async with AsyncSession(bind=connection, expire_on_commit=False) as session:
-                    repo = Repository(session)
+                    uow = UnitOfWork(session)
                     project, actor = uuid4(), uuid4()
-                    doc = await repo.create_document(project, actor, "note", "first", "body", [])
-                    assert await repo.patch_document(doc, 1, actor, "second", None)
-                    assert not await repo.patch_document(doc, 1, actor, "stale", None)
-                    version = await repo.get_version(doc.id, 2)
+                    doc = await uow.documents.create_document(
+                        project, actor, "note", "first", "body", []
+                    )
+                    assert await uow.documents.patch_document(doc, 1, actor, "second", None)
+                    assert not await uow.documents.patch_document(doc, 1, actor, "stale", None)
+                    version = await uow.documents.get_version(doc.id, 2)
                     assert version is not None and version.body == "body"
-                    assert await repo.reserve(project, actor, 10, 10, 10)
-                    assert not await repo.reserve(project, actor, 1, 10, 10)
+                    assert await uow.quotas.reserve(project, actor, 10, 10, 10)
+                    assert not await uow.quotas.reserve(project, actor, 1, 10, 10)
             finally:
                 await transaction.rollback()
     finally:

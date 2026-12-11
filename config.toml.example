@@ -1,0 +1,19 @@
+[service]
+port = 8008
+# квоты на проект и пользователя, байт
+project_quota_bytes = 1073741824
+user_quota_bytes = 268435456
+
+[auth]
+client_id = "content"
+client_secret = "выдаёт make client name=content в auth"
+
+[incidents]
+url = "http://incidents.apps:8006"
+
+[database]
+postgres_host = "postgres"
+postgres_port = 5432
+postgres_db = "content"
+postgres_username = "content"
+postgres_password = "change-me"

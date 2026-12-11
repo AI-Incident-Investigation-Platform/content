@@ -1,39 +1,133 @@
-from aiip_kit.errors import (
-    DependencyUnavailableError,
-    NotAuthenticatedError,
-    PermissionDeniedError,
-    ProjectNotFoundError,
+import asyncio
+import gc
+import os
+import signal
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+
+import aio_pika
+import uvicorn
+from aiip_kit.messaging.consumer import declare_topology
+from aiip_kit.outbox.relay import OutboxRelay
+from dishka import AsyncContainer, make_async_container
+from dishka.integrations.fastapi import setup_dishka
+from fastapi import FastAPI
+from opentelemetry.sdk.trace import TracerProvider
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from src.api import router
+from src.api.exc.handler import ApiErrorHandler
+from src.api.health.router import router as health_router
+from src.core.config import cfg
+from src.core.di.database import DatabaseProvider
+from src.core.di.messaging import MessagingProvider
+from src.core.di.security import SecurityProvider
+from src.core.di.services import ApiProvider, PdfProvider
+from src.core.di.storage import StorageProvider
+from src.core.observability import (
+    instrument_database,
+    setup_http_observability,
+    setup_logging,
+    setup_tracing,
 )
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-
-from src.api.router import Authenticate, build_router
-from src.api.service import Conflict, ContentService, Missing, Stale
+from src.core.storage import ObjectStorage
+from src.worker.cleanup.consumer import run_cleanup, start_cleanup_consumer
+from src.worker.pdf.consumer import pdf_queue_spec, start_pdf_consumer
 
 
-def create_app(service: ContentService, authenticate: Authenticate) -> FastAPI:
-    app = FastAPI(title="AIIP content")
-    app.include_router(build_router(service, authenticate))
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    setup_logging()
+    container: AsyncContainer = app.state.dishka_container
+    tracer: TracerProvider | None = app.state.tracer
+    stop = asyncio.Event()
+    async with AsyncExitStack() as cleanup:
+        if tracer is not None:
+            cleanup.callback(tracer.shutdown)
+        cleanup.push_async_callback(container.close)
+        cfg.check_required(pdf=False)
+        engine = await container.get(AsyncEngine)
+        if tracer is not None:
+            instrument_database(engine, tracer)
+        await container.get(ObjectStorage)
+        relay = await container.get(OutboxRelay)
+        connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
+        cleanup.push_async_callback(connection.close)
+        channel = await connection.channel(publisher_confirms=True)
+        await declare_topology(channel, pdf_queue_spec())
+        await start_cleanup_consumer(channel, container)
 
-    def handler(status: int, code: str):
-        async def respond(request: Request, exc: Exception) -> JSONResponse:
-            return JSONResponse({"error": {"code": code, "message": str(exc)}}, status_code=status)
+        gc.collect()
+        gc.freeze()
+        tasks = (
+            asyncio.create_task(relay.run(stop), name="outbox"),
+            asyncio.create_task(run_cleanup(container, stop), name="cleanup"),
+        )
+        try:
+            yield
+        finally:
+            stop.set()
+            _, pending = await asyncio.wait(tasks, timeout=5)
+            for task in pending:
+                task.cancel()
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for task, result in zip(tasks, results, strict=True):
+                if task in pending and isinstance(result, asyncio.CancelledError):
+                    continue
+                if isinstance(result, BaseException):
+                    raise result
 
-        return respond
 
-    for exc, status, code in (
-        (Missing, 404, "not_found"),
-        (ProjectNotFoundError, 404, "not_found"),
-        (Conflict, 409, "conflict"),
-        (Stale, 412, "stale_version"),
-        (NotAuthenticatedError, 401, "unauthenticated"),
-        (PermissionDeniedError, 403, "permission_denied"),
-        (DependencyUnavailableError, 503, "dependency_unavailable"),
-    ):
-        app.add_exception_handler(exc, handler(status, code))
-
-    @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok"}
-
+def create_app(container: AsyncContainer | None = None) -> FastAPI:
+    app = FastAPI(title="AIIP content", lifespan=lifespan)
+    app.include_router(router)
+    app.include_router(health_router)
+    ApiErrorHandler.register(app)
+    setup_http_observability(app)
+    app.state.tracer = None
+    if container is None:
+        container = make_async_container(
+            DatabaseProvider(pool_size=3),
+            SecurityProvider(),
+            StorageProvider(),
+            MessagingProvider(),
+            ApiProvider(),
+        )
+        app.state.tracer = setup_tracing(app, cfg.tracing.otlp_endpoint)
+    setup_dishka(container, app)
     return app
+
+
+async def run_pdf() -> None:
+    setup_logging()
+    cfg.check_required(pdf=True)
+    container = make_async_container(
+        DatabaseProvider(pool_size=1), SecurityProvider(), StorageProvider(), PdfProvider()
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    async with AsyncExitStack() as cleanup:
+        cleanup.push_async_callback(container.close)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+            cleanup.callback(loop.remove_signal_handler, sig)
+        await container.get(AsyncEngine)
+        await container.get(ObjectStorage)
+        connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
+        cleanup.push_async_callback(connection.close)
+        channel = await connection.channel(publisher_confirms=True)
+        await start_pdf_consumer(channel, container)
+        await stop.wait()
+
+
+def main() -> None:
+    if os.environ.get("CONTENT_ROLE") == "pdf":
+        asyncio.run(run_pdf())
+    else:
+        uvicorn.run(
+            create_app(),
+            lifespan="on",
+            host=cfg.service.bind_host,
+            port=cfg.service.port,
+            workers=1,
+        )

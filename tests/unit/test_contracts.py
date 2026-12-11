@@ -3,8 +3,9 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from src.api.schemas import DocumentCreate, DocumentPatch, UploadCreate
-from src.pdf_worker import format_report_payload, render_pdf
+from src.api.documents.v1.schemas import DocumentCreate, DocumentPatch
+from src.api.files.v1.schemas import UploadCreate
+from src.worker.pdf.service import format_report_payload, render_pdf
 
 
 @pytest.mark.case(id="CNT-005")

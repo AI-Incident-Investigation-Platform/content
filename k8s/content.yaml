@@ -7,6 +7,7 @@ spec:
   selector:
     matchLabels: {app: content}
   strategy:
+    type: RollingUpdate
     rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
   template:
     metadata:
@@ -19,9 +20,8 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: content
-          image: aiip-content:latest
-          envFrom:
-            - secretRef: {name: content}
+          image: aiip-content:dev
+          imagePullPolicy: IfNotPresent
           ports:
             - {name: http, containerPort: 8008}
           readinessProbe: {httpGet: {path: /ready, port: http}, periodSeconds: 5}
@@ -30,6 +30,14 @@ spec:
             requests: {cpu: 100m, memory: 160Mi}
             limits: {cpu: 500m, memory: 512Mi}
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - name: secret
+              mountPath: /app/config.toml
+              subPath: config.toml
+      volumes:
+        - name: secret
+          secret:
+            secretName: content
 ---
 apiVersion: v1
 kind: Service

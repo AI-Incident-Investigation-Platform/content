@@ -12,8 +12,15 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: migrate
-          image: aiip-content:latest
-          command: ["alembic", "upgrade", "head"]
-          envFrom:
-            - secretRef: {name: content}
+          image: aiip-content:dev
+          imagePullPolicy: IfNotPresent
+          command: ["/app/.venv/bin/alembic", "upgrade", "head"]
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - name: secret
+              mountPath: /app/config.toml
+              subPath: config.toml
+      volumes:
+        - name: secret
+          secret:
+            secretName: content
