@@ -17,7 +17,7 @@ class SecurityProvider(Provider):
 
     @provide
     async def http(self) -> AsyncIterator[httpx.AsyncClient]:
-        async with httpx.AsyncClient(timeout=5) as client:
+        async with httpx.AsyncClient(timeout=cfg.service.access_http_timeout) as client:
             yield client
 
     @provide

@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -29,19 +29,16 @@ class FileRepository:
     async def delete(self, file: File) -> None:
         await self._session.delete(file)
 
-    async def pending_expired(self) -> list[File]:
+    async def pending_expired(self, cutoff: datetime, limit: int) -> list[File]:
         return list(
             (
                 await self._session.scalars(
                     select(File)
                     .where(
                         (File.status.in_(("deleting_pending", "deleting_ready")))
-                        | (
-                            (File.status == "pending")
-                            & (File.created_at < datetime.now(UTC) - timedelta(days=1))
-                        ),
+                        | ((File.status == "pending") & (File.created_at < cutoff)),
                     )
-                    .limit(100)
+                    .limit(limit)
                     .with_for_update(skip_locked=True)
                 )
             ).all()

@@ -26,7 +26,7 @@ from src.core.di.database import DatabaseProvider
 from src.core.di.security import SecurityProvider
 from src.core.di.services import PdfProvider
 from src.core.messaging.service import ContentEvents
-from src.core.storage import UPLOAD_URL_TTL_SECONDS, ObjectStorage
+from src.core.storage import ObjectStorage
 from src.worker.cleanup.service import CleanupService
 from src.worker.pdf.service import PdfService
 
@@ -349,7 +349,7 @@ async def test_project_cleanup_waits_for_upload_links_and_acks_only_after_storag
             tombstone = await session.get(ProjectTombstone, project_id)
             assert tombstone is not None
             tombstone.deleting_since = datetime.now(UTC) - timedelta(
-                seconds=UPLOAD_URL_TTL_SECONDS + 1
+                seconds=cfg.s3.upload_url_ttl_seconds + 1
             )
         async with sessions() as session:
             cleanup = CleanupService(UnitOfWork(session), cast(ObjectStorage, storage))

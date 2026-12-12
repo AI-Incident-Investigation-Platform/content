@@ -4,6 +4,7 @@ from aiip_kit.messaging.topology import commands_exchange
 from aio_pika.abc import AbstractChannel
 from dishka import AsyncContainer
 
+from src.core.config import cfg
 from src.worker.pdf.service import PdfService
 
 
@@ -11,8 +12,8 @@ def pdf_queue_spec() -> QueueSpec:
     return QueueSpec(
         name="content.pdf-render",
         bindings=[Binding(commands_exchange("content"), "direct", "pdf.render")],
-        prefetch=1,
-        max_length=100,
+        prefetch=cfg.pdf.queue_prefetch,
+        max_length=cfg.pdf.queue_max_messages,
     )
 
 

@@ -1,9 +1,6 @@
 import asyncio
 import hashlib
-import io
-import json
 from datetime import UTC, datetime
-from html import escape
 from uuid import UUID, uuid4
 
 import httpx
@@ -12,8 +9,6 @@ from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.service_auth.provider import AuthServiceTokenProvider
 from botocore.exceptions import BotoCoreError, ClientError
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.config import cfg
@@ -21,51 +16,8 @@ from src.core.db.models import Export, File
 from src.core.db.uow import UnitOfWork
 from src.core.s3.keys import export_key
 from src.core.storage import ObjectStorage
-
-
-def render_pdf(title: str, body: str, max_pages: int = 100) -> bytes:
-    output = io.BytesIO()
-    styles = getSampleStyleSheet()
-    story = [Paragraph(escape(title), styles["Title"]), Spacer(1, 12)]
-    for line in body.splitlines() or [""]:
-        story.append(Paragraph(escape(line) or "&nbsp;", styles["BodyText"]))
-        story.append(Spacer(1, 5))
-
-    def page_limit(canvas, document) -> None:
-        if document.page > max_pages:
-            raise ValueError("PDF page limit exceeded")
-
-    SimpleDocTemplate(output, pagesize=(595, 842)).build(
-        story, onFirstPage=page_limit, onLaterPages=page_limit
-    )
-    return output.getvalue()
-
-
-def format_report_payload(payload: object, project_id: UUID) -> tuple[str, str]:
-    if not isinstance(payload, dict):
-        raise ValueError("invalid investigation report response")
-    report = payload.get("report")
-    incident = payload.get("incident")
-    if not isinstance(report, dict) or not isinstance(incident, dict):
-        raise ValueError("invalid investigation report response")
-    if incident.get("project_id") != str(project_id):
-        raise ValueError("investigation report belongs to a different project")
-    incident_title = incident.get("title")
-    title = (
-        incident_title
-        if isinstance(incident_title, str) and incident_title
-        else "Investigation report"
-    )
-    lines = [f"Incident: {title}"]
-    for key in ("severity", "status"):
-        value = incident.get(key)
-        if isinstance(value, str) and value:
-            lines.append(f"{key.capitalize()}: {value}")
-    lines.append("")
-    for key, value in report.items():
-        rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        lines.append(f"{key}: {rendered}")
-    return title, "\n".join(lines)
+from src.worker.pdf.formatter import format_report_payload
+from src.worker.pdf.renderer import render_pdf
 
 
 class PdfService:
@@ -117,7 +69,10 @@ class PdfService:
                 title, body = format_report_payload(response.json(), project_id)
                 if len(body.encode()) > 1048576:
                     raise ValueError("report exceeds PDF input limit")
-            data = await asyncio.wait_for(asyncio.to_thread(render_pdf, title, body), timeout=30)
+            data = await asyncio.wait_for(
+                asyncio.to_thread(render_pdf, title, body, cfg.pdf.max_pages),
+                timeout=cfg.pdf.render_timeout_seconds,
+            )
             if len(data) > 26214400:
                 raise ValueError("PDF exceeds file size limit")
             # Each delivery owns its object so a concurrent delivery cannot overwrite the result.

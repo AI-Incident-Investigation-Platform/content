@@ -7,9 +7,8 @@ import boto3
 from botocore.client import Config
 from botocore.exceptions import ClientError
 
+from src.core.config import cfg
 from src.core.s3.keys import project_prefix
-
-UPLOAD_URL_TTL_SECONDS = 900
 
 
 class ObjectStorage:
@@ -46,12 +45,12 @@ class ObjectStorage:
             self.public_client.generate_presigned_url,
             "put_object",
             Params={"Bucket": self.bucket, "Key": key, "ContentType": mime},
-            ExpiresIn=UPLOAD_URL_TTL_SECONDS,
+            ExpiresIn=cfg.s3.upload_url_ttl_seconds,
         )
         return (
             url,
             {"Content-Type": mime},
-            datetime.now(UTC) + timedelta(seconds=UPLOAD_URL_TTL_SECONDS),
+            datetime.now(UTC) + timedelta(seconds=cfg.s3.upload_url_ttl_seconds),
         )
 
     async def download_url(self, key: str) -> tuple[str, datetime]:

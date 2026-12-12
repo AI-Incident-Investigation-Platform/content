@@ -5,9 +5,10 @@ from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from botocore.exceptions import BotoCoreError, ClientError
 
+from src.core.config import cfg
 from src.core.db.models import ProjectTombstone
 from src.core.db.uow import UnitOfWork
-from src.core.storage import UPLOAD_URL_TTL_SECONDS, ObjectStorage
+from src.core.storage import ObjectStorage
 
 
 class CleanupService:
@@ -16,7 +17,9 @@ class CleanupService:
         self._storage = storage
 
     async def clean_pending(self) -> int:
-        files = await self.uow.files.pending_expired()
+        retention = max(cfg.service.pending_upload_retention_seconds, cfg.s3.upload_url_ttl_seconds)
+        cutoff = datetime.now(UTC) - timedelta(seconds=retention)
+        files = await self.uow.files.pending_expired(cutoff, cfg.service.cleanup_batch_size)
         pending = [(file.id, file.key) for file in files]
         for expired in files:
             if expired.status == "pending":
@@ -59,7 +62,7 @@ class CleanupService:
         elif tombstone.lifecycle_version != version:
             await self.uow.rollback()
             return
-        not_before = tombstone.deleting_since + timedelta(seconds=UPLOAD_URL_TTL_SECONDS)
+        not_before = tombstone.deleting_since + timedelta(seconds=cfg.s3.upload_url_ttl_seconds)
         await self.uow.commit()
         if now < not_before:
             raise TransientError

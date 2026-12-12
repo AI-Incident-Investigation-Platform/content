@@ -3,6 +3,11 @@ port = 8008
 # квоты на проект и пользователя, байт
 project_quota_bytes = 1073741824
 user_quota_bytes = 268435456
+shutdown_timeout = 5
+cleanup_poll_interval = 3600
+cleanup_batch_size = 100
+pending_upload_retention_seconds = 86400
+access_http_timeout = 5
 
 [auth]
 client_id = "content"
@@ -10,8 +15,24 @@ client_secret = "выдаёт make client name=content в auth"
 
 [incidents]
 url = "http://incidents.apps:8006"
+timeout = 30
+
+[s3]
+# Снижать TTL после истечения ссылок, выпущенных с прежним значением.
+upload_url_ttl_seconds = 900
+
+[pdf]
+queue_prefetch = 1
+# Изменение лимита требует согласованного переобъявления очереди content.pdf-render.
+queue_max_messages = 100
+max_pages = 100
+render_timeout_seconds = 30
 
 [database]
+api_pool_size = 3
+worker_pool_size = 1
+max_overflow = 0
+pool_timeout = 0.5
 postgres_host = "postgres"
 postgres_port = 5432
 postgres_db = "content"

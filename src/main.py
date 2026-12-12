@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             yield
         finally:
             stop.set()
-            _, pending = await asyncio.wait(tasks, timeout=5)
+            _, pending = await asyncio.wait(tasks, timeout=cfg.service.shutdown_timeout)
             for task in pending:
                 task.cancel()
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -87,7 +87,7 @@ def create_app(container: AsyncContainer | None = None) -> FastAPI:
     app.state.tracer = None
     if container is None:
         container = make_async_container(
-            DatabaseProvider(pool_size=3),
+            DatabaseProvider(pool_size=cfg.database.api_pool_size),
             SecurityProvider(),
             StorageProvider(),
             MessagingProvider(),
@@ -102,7 +102,10 @@ async def run_pdf() -> None:
     setup_logging()
     cfg.check_required(pdf=True)
     container = make_async_container(
-        DatabaseProvider(pool_size=1), SecurityProvider(), StorageProvider(), PdfProvider()
+        DatabaseProvider(pool_size=cfg.database.worker_pool_size),
+        SecurityProvider(),
+        StorageProvider(),
+        PdfProvider(),
     )
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

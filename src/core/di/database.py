@@ -22,8 +22,8 @@ class DatabaseProvider(Provider):
         engine = create_async_engine(
             cfg.database.async_database_url,
             pool_size=self._pool_size,
-            max_overflow=0,
-            pool_timeout=0.5,
+            max_overflow=cfg.database.max_overflow,
+            pool_timeout=cfg.database.pool_timeout,
         )
         try:
             yield engine

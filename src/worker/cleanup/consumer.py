@@ -9,6 +9,7 @@ from aio_pika.abc import AbstractChannel
 from dishka import AsyncContainer
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.core.config import cfg
 from src.worker.cleanup.service import CleanupService
 
 
@@ -35,4 +36,4 @@ async def run_cleanup(container: AsyncContainer, stop: asyncio.Event) -> None:
             service = await scope.get(CleanupService)
             await service.clean_pending()
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=3600)
+            await asyncio.wait_for(stop.wait(), timeout=cfg.service.cleanup_poll_interval)

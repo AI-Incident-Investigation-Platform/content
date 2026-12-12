@@ -5,7 +5,8 @@ from pydantic import ValidationError
 
 from src.api.documents.v1.schemas import DocumentCreate, DocumentPatch
 from src.api.files.v1.schemas import UploadCreate
-from src.worker.pdf.service import format_report_payload, render_pdf
+from src.worker.pdf.formatter import format_report_payload
+from src.worker.pdf.renderer import render_pdf
 
 
 @pytest.mark.case(id="CNT-005")
@@ -43,7 +44,7 @@ def test_upload_rejects_excess_size_and_unsupported_mime() -> None:
 
 @pytest.mark.case(id="CNT-008")
 def test_pdf_render_is_real_pdf_and_enforces_page_limit() -> None:
-    assert render_pdf("Title", "hello").startswith(b"%PDF-")
+    assert render_pdf("Title", "hello", max_pages=100).startswith(b"%PDF-")
     with pytest.raises(ValueError, match="page limit"):
         render_pdf("Title", "\n".join("line" for _ in range(300)), max_pages=1)
 

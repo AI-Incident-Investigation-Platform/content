@@ -1,7 +1,7 @@
 from pathlib import Path
 from urllib.parse import quote
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_settings import (
     BaseSettings,
     EnvSettingsSource,
@@ -27,6 +27,11 @@ class Service(BaseModel):
     allowed_origins: frozenset[str] = frozenset({"http://localhost", "https://localhost"})
     project_quota_bytes: int = 1073741824
     user_quota_bytes: int = 268435456
+    shutdown_timeout: float = Field(default=5, gt=0)
+    cleanup_poll_interval: float = Field(default=3600, gt=0)
+    cleanup_batch_size: int = Field(default=100, ge=1)
+    pending_upload_retention_seconds: int = Field(default=86_400, ge=1)
+    access_http_timeout: float = Field(default=5, gt=0)
 
 
 class Database(BaseModel):
@@ -35,6 +40,10 @@ class Database(BaseModel):
     postgres_db: str = "content"
     postgres_username: str = ""
     postgres_password: str = ""
+    api_pool_size: int = Field(default=3, ge=1)
+    worker_pool_size: int = Field(default=1, ge=1)
+    max_overflow: int = Field(default=0, ge=0)
+    pool_timeout: float = Field(default=0.5, gt=0)
 
     @property
     def async_database_url(self) -> str:
@@ -63,6 +72,14 @@ class S3(BaseModel):
     bucket: str = "content"
     region: str = "us-east-1"
     public_endpoint: str | None = None
+    upload_url_ttl_seconds: int = Field(default=900, ge=1, le=604800)
+
+
+class Pdf(BaseModel):
+    max_pages: int = Field(default=100, ge=1)
+    render_timeout_seconds: float = Field(default=30, gt=0)
+    queue_prefetch: int = Field(default=1, ge=1)
+    queue_max_messages: int = Field(default=100, ge=1)
 
 
 class Rabbitmq(BaseModel):
@@ -99,6 +116,7 @@ class Config(BaseSettings):
     database: Database = Database()
     cache: Cache = Cache()
     s3: S3 = S3()
+    pdf: Pdf = Pdf()
     rabbitmq: Rabbitmq = Rabbitmq()
     auth: Auth = Auth()
     projects: Projects = Projects()
