@@ -37,13 +37,16 @@ class DocumentsService:
             project_id, principal.user_id, data.kind, data.title, data.body, list(data.links)
         )
         await self._event("document.created", principal, doc)
-        result = await self._document_data(doc)
+        result = await self._document_data(doc, data.body)
         await self.uow.commit()
         return result
 
     async def get_document(self, principal: Principal, document_id: UUID) -> DocumentData:
         await self._authorize(principal, document_id, "project.read")
-        return await self._document_data(await self._get_document(document_id))
+        current = await self.uow.documents.current_document(document_id)
+        if current is None:
+            raise Missing
+        return await self._document_data(*current)
 
     async def list_documents(
         self,
@@ -68,12 +71,13 @@ class DocumentsService:
     ) -> DocumentData:
         await self._authorize(principal, document_id, "document.write")
         doc = await self._get_document(document_id)
-        if not await self.uow.documents.patch_document(
+        version = await self.uow.documents.patch_document(
             doc, expected, principal.user_id, data.title, data.body
-        ):
+        )
+        if version is None:
             raise Stale
         await self._event("document.changed", principal, doc)
-        result = await self._document_data(doc)
+        result = await self._document_data(doc, version.body)
         await self.uow.commit()
         return result
 
@@ -124,7 +128,9 @@ class DocumentsService:
         await self.uow.commit()
 
     async def _authorize(self, principal: Principal, document_id: UUID, permission: str) -> None:
-        project_id = (await self._get_document(document_id)).project_id
+        project_id = await self.uow.documents.project_id(document_id)
+        if project_id is None:
+            raise Missing
         await self.uow.rollback()
         await self._access.require(principal, project_id, permission)
 
@@ -149,13 +155,10 @@ class DocumentsService:
             doc.current_version,
         )
 
-    async def _document_data(self, doc: Document) -> DocumentData:
-        version = await self.uow.documents.get_version(doc.id, doc.current_version)
-        if version is None:
-            raise Missing
+    async def _document_data(self, doc: Document, body: str) -> DocumentData:
         links = await self.uow.documents.list_links(doc.id)
         return DocumentData(
             document=DocumentDTO.from_orm(doc),
-            body=version.body,
+            body=body,
             links=tuple(DocumentLinkDTO.from_orm(link) for link in links),
         )

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,18 @@ class DocumentRepository:
 
     async def get_document(self, document_id: UUID) -> Document | None:
         return await self.s.get(Document, document_id)
+
+    async def project_id(self, document_id: UUID) -> UUID | None:
+        return await self.s.scalar(select(Document.project_id).where(Document.id == document_id))
+
+    async def current_document(self, document_id: UUID) -> tuple[Document, str] | None:
+        result = await self.s.execute(
+            select(Document, DocumentVersion.body)
+            .join(DocumentVersion)
+            .where(Document.id == document_id, DocumentVersion.version == Document.current_version)
+        )
+        row = result.one_or_none()
+        return (row[0], row[1]) if row is not None else None
 
     async def get_version(self, document_id: UUID, version: int) -> DocumentVersion | None:
         return await self.s.get(DocumentVersion, (document_id, version))
@@ -94,34 +106,38 @@ class DocumentRepository:
 
     async def patch_document(
         self, doc: Document, expected: int, actor: UUID, title: str | None, body: str | None
-    ) -> bool:
-        old = await self.get_version(doc.id, expected)
-        if old is None:
-            return False
+    ) -> DocumentVersion | None:
+        # UPDATE FROM проверяет и номер, и наличие исходной версии одним запросом.
         result = await self.s.execute(
             update(Document)
-            .where(Document.id == doc.id, Document.current_version == expected)
+            .where(
+                Document.id == doc.id,
+                Document.current_version == expected,
+                DocumentVersion.document_id == Document.id,
+                DocumentVersion.version == expected,
+            )
             .values(
                 title=title or doc.title,
                 current_version=expected + 1,
                 updated_by=actor,
                 updated_at=datetime.now(UTC),
             )
+            .returning(Document, DocumentVersion.body if body is None else literal(None))
+            .execution_options(populate_existing=True, synchronize_session=False)
         )
-        if getattr(result, "rowcount", 0) != 1:
-            return False
-        self.s.add(
-            DocumentVersion(
-                document_id=doc.id,
-                version=expected + 1,
-                title=title or old.title,
-                body=body if body is not None else old.body,
-                author_id=actor,
-            )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        version = DocumentVersion(
+            document_id=doc.id,
+            version=expected + 1,
+            title=doc.title,
+            body=body if body is not None else row[1],
+            author_id=actor,
         )
+        self.s.add(version)
         await self.s.flush()
-        await self.s.refresh(doc)
-        return True
+        return version
 
     async def delete_document(self, doc: Document, actor: UUID) -> None:
         self.s.add(
