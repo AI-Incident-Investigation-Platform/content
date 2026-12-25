@@ -6,6 +6,9 @@
 
 ## Запуск
 
+Рядом с `content` нужен `../aiip-kit`. `make build` передаёт библиотеку
+в Docker через BuildKit.
+
 Нужны Python 3.14, `uv`, Postgres, RabbitMQ, Dragonfly, SeaweedFS, а также
 доступ к `auth` и `projects`. Конфиг — `config.toml`: `make config` собирает
 его из `config.toml.example` и выдачи `make -C infra service name=content`;

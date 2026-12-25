@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.api import router
+from src.api.documents.v1.router import internal_router
 from src.api.exc.handler import ApiErrorHandler
 from src.api.health.router import router as health_router
 from src.core.config import cfg
@@ -31,8 +32,8 @@ from src.core.observability import (
     setup_tracing,
 )
 from src.core.storage import ObjectStorage
-from src.worker.cleanup.consumer import run_cleanup, start_cleanup_consumer
-from src.worker.pdf.consumer import pdf_queue_spec, start_pdf_consumer
+from src.worker.cleanup.consumer import cleanup_consumer, run_cleanup
+from src.worker.pdf.consumer import pdf_consumer, pdf_queue_spec
 
 
 @asynccontextmanager
@@ -41,6 +42,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     container: AsyncContainer = app.state.dishka_container
     tracer: TracerProvider | None = app.state.tracer
     stop = asyncio.Event()
+    wake = asyncio.Event()
     async with AsyncExitStack() as cleanup:
         if tracer is not None:
             cleanup.callback(tracer.shutdown)
@@ -53,15 +55,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         relay = await container.get(OutboxRelay)
         connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
         cleanup.push_async_callback(connection.close)
-        channel = await connection.channel(publisher_confirms=True)
+        channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
         await declare_topology(channel, pdf_queue_spec())
-        await start_cleanup_consumer(channel, container)
+        await cleanup.enter_async_context(cleanup_consumer(channel, container))
 
         gc.collect()
         gc.freeze()
         tasks = (
-            asyncio.create_task(relay.run(stop), name="outbox"),
-            asyncio.create_task(run_cleanup(container, stop), name="cleanup"),
+            asyncio.create_task(
+                relay.run(stop, cfg.database.async_database_url, channels={"file_cleanup": wake}),
+                name="outbox",
+            ),
+            asyncio.create_task(run_cleanup(container, stop, wake), name="cleanup"),
         )
         try:
             yield
@@ -81,6 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app(container: AsyncContainer | None = None) -> FastAPI:
     app = FastAPI(title="AIIP content", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(internal_router)
     app.include_router(health_router)
     ApiErrorHandler.register(app)
     setup_http_observability(app)
@@ -118,8 +124,8 @@ async def run_pdf() -> None:
         await container.get(ObjectStorage)
         connection = await aio_pika.connect_robust(cfg.rabbitmq.url)
         cleanup.push_async_callback(connection.close)
-        channel = await connection.channel(publisher_confirms=True)
-        await start_pdf_consumer(channel, container)
+        channel = await connection.channel(publisher_confirms=True, on_return_raises=True)
+        await cleanup.enter_async_context(pdf_consumer(channel, container))
         await stop.wait()
 
 

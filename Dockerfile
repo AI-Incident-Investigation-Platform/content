@@ -1,7 +1,9 @@
 FROM ghcr.io/astral-sh/uv:python3.14-bookworm-slim AS build
 WORKDIR /app
+COPY --from=kit /pyproject.toml /aiip-kit/
+COPY --from=kit /aiip_kit /aiip-kit/aiip_kit
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project --no-editable
 COPY src ./src
 COPY alembic ./alembic
 COPY alembic.ini ./

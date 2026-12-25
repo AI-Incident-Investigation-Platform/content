@@ -14,11 +14,28 @@ from src.api.documents.v1.schemas import (
     DocumentSummaryResponse,
     DocumentVersionResponse,
     DocumentVersionsResponse,
+    ReferenceCheck,
+    ReferenceResult,
     TargetType,
 )
-from src.api.security import CurrentUser
+from src.api.security import CurrentUser, UserTargets
+from src.core.user_auth import JwtUserAuthenticator
 
 router = APIRouter(route_class=DishkaRoute)
+internal_router = APIRouter(prefix="/internal/v1", route_class=DishkaRoute)
+
+
+@internal_router.post("/projects/{project_id}/catalog/check-references")
+async def check_references(
+    project_id: UUID,
+    data: ReferenceCheck,
+    authenticator: FromDishka[JwtUserAuthenticator],
+    service: FromDishka[DocumentsService],
+    authorization: str | None = Header(default=None),
+) -> ReferenceResult:
+    principal = await authenticator.authenticate(authorization)
+    referenced = await service.check_references(principal, project_id, data.id)
+    return ReferenceResult(referenced=referenced)
 
 
 @router.get("/projects/{project_id}/documents")
@@ -44,6 +61,7 @@ async def create_document(
     project_id: UUID,
     data: DocumentCreate,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[DocumentsService],
 ) -> DocumentResponse:
     result = await service.create_document(
@@ -55,6 +73,7 @@ async def create_document(
             data.body,
             tuple((link.target_type, link.target_id) for link in data.links),
         ),
+        targets,
     )
     return _document_response(result)
 
@@ -130,11 +149,12 @@ async def link(
     target_type: str,
     target_id: UUID,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[DocumentsService],
 ) -> None:
     if target_type not in {"service", "incident"}:
         raise HTTPException(422, "invalid target type")
-    await service.link(principal, document_id, target_type, target_id)
+    await service.link(principal, document_id, target_type, target_id, targets)
 
 
 @router.delete("/documents/{document_id}/links/{target_type}/{target_id}", status_code=204)
@@ -143,11 +163,12 @@ async def unlink(
     target_type: str,
     target_id: UUID,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[DocumentsService],
 ) -> None:
     if target_type not in {"service", "incident"}:
         raise HTTPException(422, "invalid target type")
-    await service.link(principal, document_id, target_type, target_id, remove=True)
+    await service.link(principal, document_id, target_type, target_id, targets, remove=True)
 
 
 def _document_response(result: DocumentData) -> DocumentResponse:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from src.api.files.dto import UploadCreateData, UploadTargetData
 from src.api.files.service import FilesService
 from src.api.files.v1.schemas import DownloadResponse, FileResponse, UploadCreate, UploadResponse
-from src.api.security import CurrentUser
+from src.api.security import CurrentUser, UserTargets
 
 router = APIRouter(route_class=DishkaRoute)
 
@@ -15,6 +15,7 @@ router = APIRouter(route_class=DishkaRoute)
 async def upload(
     data: UploadCreate,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[FilesService],
 ) -> UploadResponse:
     target = UploadTargetData(data.target.type, data.target.id) if data.target else None
@@ -23,6 +24,7 @@ async def upload(
         UploadCreateData(
             data.project_id, data.file_name, data.mime, data.size, data.sha256, target
         ),
+        targets,
     )
     return UploadResponse.model_validate(result, from_attributes=True)
 
@@ -31,9 +33,10 @@ async def upload(
 async def complete(
     file_id: UUID,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[FilesService],
 ) -> FileResponse:
-    result = await service.complete_upload(principal, file_id)
+    result = await service.complete_upload(principal, file_id, targets)
     return FileResponse.model_validate(result, from_attributes=True)
 
 
@@ -62,11 +65,12 @@ async def attach(
     target_id: UUID,
     file_id: UUID,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[FilesService],
 ) -> None:
     if target_type not in {"incident", "review", "document"}:
         raise HTTPException(422, "invalid target type")
-    await service.attachment(principal, target_type, target_id, file_id)
+    await service.attachment(principal, target_type, target_id, file_id, targets)
 
 
 @router.delete("/attachments/{target_type}/{target_id}/{file_id}", status_code=204)
@@ -75,8 +79,9 @@ async def detach(
     target_id: UUID,
     file_id: UUID,
     principal: CurrentUser,
+    targets: UserTargets,
     service: FromDishka[FilesService],
 ) -> None:
     if target_type not in {"incident", "review", "document"}:
         raise HTTPException(422, "invalid target type")
-    await service.attachment(principal, target_type, target_id, file_id, remove=True)
+    await service.attachment(principal, target_type, target_id, file_id, targets, remove=True)

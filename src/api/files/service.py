@@ -2,7 +2,7 @@ from uuid import UUID, uuid4
 
 from aiip_kit.access.checker import DragonflyAccessChecker
 from aiip_kit.access.model import Principal
-from aiip_kit.errors import DependencyUnavailableError
+from aiip_kit.errors import DependencyUnavailableError, PermissionDeniedError
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.api.exc.content import Conflict, Missing
@@ -12,8 +12,9 @@ from src.core.db.dto.file import FileDTO
 from src.core.db.models import File
 from src.core.db.uow import UnitOfWork
 from src.core.messaging.service import ContentEvents
-from src.core.s3.keys import upload_key
+from src.core.s3.keys import export_key, upload_key
 from src.core.storage import ObjectStorage
+from src.core.targets.client import TargetClient
 
 
 class FilesService:
@@ -29,14 +30,15 @@ class FilesService:
         self._storage = storage
         self._events = events
 
-    async def create_upload(self, principal: Principal, data: UploadCreateData) -> UploadData:
-        await self._access.require(principal, data.project_id, "document.write")
+    async def create_upload(
+        self, principal: Principal, data: UploadCreateData, targets: TargetClient
+    ) -> UploadData:
+        grant = await self._access.require(principal, data.project_id, "document.write")
         if data.target and data.target.type in {"incident", "review"}:
-            await self._access.require(
-                principal,
-                data.project_id,
-                "incident.manage" if data.target.type == "incident" else "review.write",
-            )
+            permission = "incident.manage" if data.target.type == "incident" else "review.write"
+            if not grant.has(permission):
+                raise PermissionDeniedError(permission)
+            await targets.require(data.project_id, data.target.type, data.target.id)
         file_id = uuid4()
         key = upload_key(data.project_id, file_id)
         if await self.uow.projects.lock_project(data.project_id) is not None:
@@ -72,13 +74,23 @@ class FilesService:
         await self.uow.commit()
         return UploadData(file_id, url, headers, expires)
 
-    async def complete_upload(self, principal: Principal, file_id: UUID) -> FileDTO:
+    async def complete_upload(
+        self, principal: Principal, file_id: UUID, targets: TargetClient
+    ) -> FileDTO:
         file = await self.uow.files.get_file(file_id)
-        if file is None or file.uploaded_by != principal.user_id:
+        if file is None or file.uploaded_by != principal.user_id or self._is_export(file):
             raise Missing
         snapshot = FileDTO.from_orm(file)
+        target_type, target_id = file.target_type, file.target_id
         await self.uow.rollback()
-        await self._access.require(principal, snapshot.project_id, "document.write")
+        grant = await self._access.require(principal, snapshot.project_id, "document.write")
+        if snapshot.status == "pending" and target_type in {"incident", "review"}:
+            permission = "incident.manage" if target_type == "incident" else "review.write"
+            if not grant.has(permission):
+                raise PermissionDeniedError(permission)
+            if target_id is None:
+                raise Missing
+            await targets.require(snapshot.project_id, target_type, target_id)
         if snapshot.status == "pending" and not await self._storage.verify(
             snapshot.key, snapshot.size, snapshot.sha256
         ):
@@ -86,20 +98,25 @@ class FilesService:
         if await self.uow.projects.lock_project(snapshot.project_id) is not None:
             raise Missing
         file = await self.uow.files.get_file(file_id, lock=True)
-        if file is None or file.uploaded_by != principal.user_id:
+        if (
+            file is None
+            or file.uploaded_by != principal.user_id
+            or (file.project_id, file.target_type, file.target_id)
+            != (snapshot.project_id, target_type, target_id)
+        ):
             raise Missing
         if file.status in {"deleting_pending", "deleting_ready"}:
             raise Missing
         if file.status == "pending":
+            if file.target_type == "document" and file.target_id:
+                await self._check_document(file.project_id, file.target_id)
             file.status = "ready"
             await self.uow.quotas.mark_used(file)
             if file.target_type and file.target_id:
-                if file.target_type == "document":
-                    await self._check_document(file.project_id, file.target_id)
                 await self.uow.attachments.attach(
                     file.id, file.target_type, file.target_id, principal.user_id
                 )
-            await self._event("file.ready", principal, file)
+            self._events.file_audit("file.ready", principal.user_id, file)
             await self.uow.commit()
         return FileDTO.from_orm(file)
 
@@ -108,12 +125,17 @@ class FilesService:
         if file is None or file.status != "ready":
             raise Missing
         project_id, key = file.project_id, file.key
-        attachments = await self.uow.attachments.list_for_file(file_id)
-        permission = (
-            "report.read"
-            if any(a.target_type in {"incident", "review"} for a in attachments)
-            else "project.read"
-        )
+        if self._is_export(file):
+            if file.uploaded_by != principal.user_id:
+                raise Missing
+            permission = "report.read"
+        else:
+            attachments = await self.uow.attachments.list_for_file(file_id)
+            permission = (
+                "report.read"
+                if any(a.target_type in {"incident", "review"} for a in attachments)
+                else "project.read"
+            )
         await self.uow.rollback()
         await self._access.require(principal, project_id, permission)
         url, expires = await self._storage.download_url(key)
@@ -124,8 +146,15 @@ class FilesService:
         if file is None:
             raise Missing
         project_id, uploaded_by = file.project_id, file.uploaded_by
+        private = self._is_export(file)
+        if private and (
+            uploaded_by != principal.user_id or file.status not in {"ready", "deleting_ready"}
+        ):
+            raise Missing
         await self.uow.rollback()
-        if uploaded_by != principal.user_id:
+        if private:
+            await self._access.require(principal, project_id, "report.read")
+        elif uploaded_by != principal.user_id:
             await self._access.require(principal, project_id, "document.write")
         file = await self.uow.files.get_file(file_id, lock=True)
         if file is None:
@@ -133,22 +162,21 @@ class FilesService:
         attachments = await self.uow.attachments.list_for_file(file_id)
         if any(a.target_type in {"incident", "review"} for a in attachments):
             raise Conflict("incident and review attachments are immutable")
-        if file.status == "ready":
-            file.status = "deleting_ready"
-        elif file.status == "pending":
-            file.status = "deleting_pending"
+        if file.status in {"ready", "pending"}:
+            file.status = f"deleting_{file.status}"
+            self._events.file_audit("file.deleted", principal.user_id, file)
         key = file.key
         await self.uow.commit()
         try:
             await self._storage.delete(key)
         except (BotoCoreError, ClientError) as exc:
             raise DependencyUnavailableError("s3") from exc
+        await self.uow.projects.lock_project(project_id)
         file = await self.uow.files.get_file(file_id, lock=True)
         if file is None:
             return
         await self.uow.quotas.release(file)
         await self.uow.files.delete(file)
-        await self._event("file.deleted", principal, file)
         await self.uow.commit()
 
     async def attachment(
@@ -157,10 +185,11 @@ class FilesService:
         target_type: str,
         target_id: UUID,
         file_id: UUID,
+        targets: TargetClient,
         remove: bool = False,
     ) -> None:
         file = await self.uow.files.get_file(file_id)
-        if file is None or file.status != "ready":
+        if file is None or file.status != "ready" or self._is_export(file):
             raise Missing
         project_id = file.project_id
         await self.uow.rollback()
@@ -170,8 +199,12 @@ class FilesService:
             "document": "document.write",
         }[target_type]
         await self._access.require(principal, project_id, permission)
+        if not remove and target_type != "document":
+            await targets.require(project_id, target_type, target_id)
+        if await self.uow.projects.lock_project(project_id) is not None:
+            raise Missing
         file = await self.uow.files.get_file(file_id, lock=True)
-        if file is None or file.status != "ready":
+        if file is None or file.status != "ready" or file.project_id != project_id:
             raise Missing
         if target_type == "document":
             await self._check_document(file.project_id, target_id)
@@ -184,18 +217,10 @@ class FilesService:
         await self.uow.commit()
 
     async def _check_document(self, project_id: UUID, document_id: UUID) -> None:
-        doc = await self.uow.documents.get_document(document_id)
+        doc = await self.uow.documents.get_document(document_id, lock=True)
         if doc is None or doc.project_id != project_id:
             raise Missing
 
-    async def _event(self, kind: str, principal: Principal, file: File) -> None:
-        await self._events.publish(
-            kind,
-            file.project_id,
-            principal.user_id,
-            {
-                "file_id": str(file.id),
-                "target_type": file.target_type,
-                "target_id": str(file.target_id) if file.target_id else None,
-            },
-        )
+    @staticmethod
+    def _is_export(file: File) -> bool:
+        return file.key == export_key(file.project_id, file.id)

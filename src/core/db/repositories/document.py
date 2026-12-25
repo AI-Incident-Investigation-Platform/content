@@ -18,8 +18,8 @@ class DocumentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.s = session
 
-    async def get_document(self, document_id: UUID) -> Document | None:
-        return await self.s.get(Document, document_id)
+    async def get_document(self, document_id: UUID, *, lock: bool = False) -> Document | None:
+        return await self.s.get(Document, document_id, with_for_update=True if lock else None)
 
     async def project_id(self, document_id: UUID) -> UUID | None:
         return await self.s.scalar(select(Document.project_id).where(Document.id == document_id))
@@ -55,6 +55,19 @@ class DocumentRepository:
                 )
             ).all()
         )
+
+    async def references_service(self, project_id: UUID, service_id: UUID) -> bool:
+        linked = (
+            select(Document.id)
+            .join(DocumentLink)
+            .where(
+                Document.project_id == project_id,
+                DocumentLink.target_type == "service",
+                DocumentLink.target_id == service_id,
+            )
+            .exists()
+        )
+        return (await self.s.execute(select(linked))).scalar_one()
 
     async def list_documents(
         self,

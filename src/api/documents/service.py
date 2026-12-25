@@ -2,6 +2,7 @@ from uuid import UUID
 
 from aiip_kit.access.checker import DragonflyAccessChecker
 from aiip_kit.access.model import Principal
+from aiip_kit.errors import DependencyUnavailableError
 
 from src.api.documents.dto import (
     DocumentCreateData,
@@ -17,6 +18,7 @@ from src.core.db.dto.document_version import DocumentVersionDTO
 from src.core.db.models import Document
 from src.core.db.uow import UnitOfWork
 from src.core.messaging.service import ContentEvents
+from src.core.targets.client import TargetClient
 
 
 class DocumentsService:
@@ -28,13 +30,17 @@ class DocumentsService:
         self._events = events
 
     async def create_document(
-        self, principal: Principal, project_id: UUID, data: DocumentCreateData
+        self,
+        principal: Principal,
+        project_id: UUID,
+        data: DocumentCreateData,
+        targets: TargetClient,
     ) -> DocumentData:
         await self._access.require(principal, project_id, "document.write")
-        if await self.uow.projects.lock_project(project_id) is not None:
-            raise Missing
+        links = list(dict.fromkeys(data.links))
+        await self._prepare_link_write(project_id, links, targets)
         doc = await self.uow.documents.create_document(
-            project_id, principal.user_id, data.kind, data.title, data.body, list(data.links)
+            project_id, principal.user_id, data.kind, data.title, data.body, links
         )
         await self._event("document.created", principal, doc)
         result = await self._document_data(doc, data.body)
@@ -83,7 +89,7 @@ class DocumentsService:
 
     async def delete_document(self, principal: Principal, document_id: UUID) -> None:
         await self._authorize(principal, document_id, "document.write")
-        doc = await self._get_document(document_id)
+        doc = await self._get_document(document_id, lock=True)
         await self._event("document.deleted", principal, doc)
         await self.uow.documents.delete_document(doc, principal.user_id)
         await self.uow.commit()
@@ -110,10 +116,13 @@ class DocumentsService:
         document_id: UUID,
         target_type: str,
         target_id: UUID,
+        targets: TargetClient,
         remove: bool = False,
     ) -> None:
-        await self._authorize(principal, document_id, "document.write")
-        doc = await self._get_document(document_id)
+        project_id = await self._authorize(principal, document_id, "document.write")
+        if not remove:
+            await self._prepare_link_write(project_id, [(target_type, target_id)], targets)
+        doc = await self._get_document(document_id, lock=True)
         if remove:
             changed = await self.uow.documents.remove_link(document_id, target_type, target_id)
         else:
@@ -127,15 +136,42 @@ class DocumentsService:
         await self._event("document.changed", principal, doc)
         await self.uow.commit()
 
-    async def _authorize(self, principal: Principal, document_id: UUID, permission: str) -> None:
+    async def check_references(
+        self, principal: Principal, project_id: UUID, service_id: UUID
+    ) -> bool:
+        await self._access.require(principal, project_id, "project.manage")
+        await self.uow.catalog_guards.advance(project_id, "service", service_id)
+        referenced = await self.uow.documents.references_service(project_id, service_id)
+        await self.uow.commit()
+        return referenced
+
+    async def _prepare_link_write(
+        self, project_id: UUID, links: list[tuple[str, UUID]], targets: TargetClient
+    ) -> None:
+        ids = [target_id for kind, target_id in links if kind == "service"]
+        if ids:
+            snapshot = await self.uow.catalog_guards.snapshot(project_id, "service", ids)
+            await self.uow.commit()
+            for start in range(0, len(ids), 100):
+                await targets.require_services(project_id, ids[start : start + 100])
+        for kind, target_id in links:
+            if kind != "service":
+                await targets.require(project_id, kind, target_id)
+        if ids and not await self.uow.catalog_guards.unchanged(project_id, "service", snapshot):
+            raise DependencyUnavailableError("projects")
+        if await self.uow.projects.lock_project(project_id) is not None:
+            raise Missing
+
+    async def _authorize(self, principal: Principal, document_id: UUID, permission: str) -> UUID:
         project_id = await self.uow.documents.project_id(document_id)
         if project_id is None:
             raise Missing
         await self.uow.rollback()
         await self._access.require(principal, project_id, permission)
+        return project_id
 
-    async def _get_document(self, document_id: UUID) -> Document:
-        doc = await self.uow.documents.get_document(document_id)
+    async def _get_document(self, document_id: UUID, *, lock: bool = False) -> Document:
+        doc = await self.uow.documents.get_document(document_id, lock=lock)
         if doc is None:
             raise Missing
         return doc

@@ -16,21 +16,29 @@ class CleanupService:
         self.uow = uow
         self._storage = storage
 
-    async def clean_pending(self) -> int:
-        retention = max(cfg.service.pending_upload_retention_seconds, cfg.s3.upload_url_ttl_seconds)
-        cutoff = datetime.now(UTC) - timedelta(seconds=retention)
-        files = await self.uow.files.pending_expired(cutoff, cfg.service.cleanup_batch_size)
-        pending = [(file.id, file.key) for file in files]
+    @staticmethod
+    def retention() -> timedelta:
+        return timedelta(
+            seconds=max(cfg.service.pending_upload_retention_seconds, cfg.s3.upload_url_ttl_seconds)
+        )
+
+    async def clean_pending(self, *, retry_deletions: bool = True) -> int:
+        cutoff = datetime.now(UTC) - self.retention()
+        files = await self.uow.files.pending_expired(
+            cutoff, cfg.service.cleanup_batch_size, retry_deletions=retry_deletions
+        )
+        pending = [(file.id, file.key, file.project_id) for file in files]
         for expired in files:
             if expired.status == "pending":
                 expired.status = "deleting_pending"
         await self.uow.commit()
         deleted = 0
-        for file_id, key in pending:
+        for file_id, key, project_id in pending:
             try:
                 await self._storage.delete(key)
             except BotoCoreError, ClientError:
                 continue
+            await self.uow.projects.lock_project(project_id)
             file = await self.uow.files.get_file(file_id, lock=True)
             if file is None or file.status not in {"deleting_pending", "deleting_ready"}:
                 await self.uow.rollback()
@@ -52,6 +60,9 @@ class CleanupService:
             or message.data.get("lifecycle_version") != version
         ):
             raise ValueError("Некорректное событие удаления проекта")
+        participants = message.data.get("participants")
+        if isinstance(participants, list) and "content" not in participants:
+            return
         tombstone = await self.uow.projects.lock_project(project_id)
         now = datetime.now(UTC)
         if tombstone is None:
@@ -70,6 +81,7 @@ class CleanupService:
             await self._storage.delete_project_objects(project_id)
         except (BotoCoreError, ClientError) as exc:
             raise TransientError from exc
+        await self.uow.projects.lock_project(project_id)
         if not await self.uow.accept_message("content.project_deleting", message):
             await self.uow.rollback()
             return

@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from src.api.exc.content import Conflict, Missing, Stale
+from src.core.targets.client import TargetMissing
 
 
 class ApiErrorHandler:
@@ -17,6 +18,7 @@ class ApiErrorHandler:
     def register(cls, app: FastAPI) -> None:
         for exc, status, code in (
             (Missing, 404, "not_found"),
+            (TargetMissing, 404, "not_found"),
             (ProjectNotFoundError, 404, "not_found"),
             (Conflict, 409, "conflict"),
             (Stale, 412, "stale_version"),

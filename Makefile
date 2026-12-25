@@ -68,7 +68,7 @@ check-image:
 	esac
 
 build: check-image
-	BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build -t "$(IMAGE)" .
+	BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --build-context kit=../aiip-kit -t "$(IMAGE)" .
 	k3d image import "$(IMAGE)" -c "$(CLUSTER)"
 
 secret migrate-job deploy: SHELL := /bin/bash
