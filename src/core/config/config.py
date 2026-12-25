@@ -28,7 +28,7 @@ class Service(BaseModel):
     project_quota_bytes: int = 1073741824
     user_quota_bytes: int = 268435456
     shutdown_timeout: float = Field(default=5, gt=0)
-    cleanup_poll_interval: float = Field(default=3600, gt=0)
+    cleanup_retry_seconds: float = Field(default=3600, gt=0)
     cleanup_batch_size: int = Field(default=100, ge=1)
     pending_upload_retention_seconds: int = Field(default=86_400, ge=1)
     access_http_timeout: float = Field(default=5, gt=0)

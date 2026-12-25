@@ -1,10 +1,11 @@
+from aiip_kit.catalog_guards import CatalogGuards
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.outbox.inbox import InboxGuard
 from aiip_kit.outbox.writer import OutboxWriter
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.core.db.models import inbox, outbox
+from src.core.db.models import catalog_guards, inbox, outbox
 from src.core.db.repositories.attachment import AttachmentRepository
 from src.core.db.repositories.document import DocumentRepository
 from src.core.db.repositories.export import ExportRepository
@@ -17,6 +18,7 @@ class UnitOfWork:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
         self.attachments = AttachmentRepository(session)
+        self.catalog_guards = CatalogGuards(session, catalog_guards)
         self.documents = DocumentRepository(session)
         self.exports = ExportRepository(session)
         self.files = FileRepository(session)

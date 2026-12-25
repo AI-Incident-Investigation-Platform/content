@@ -6,7 +6,7 @@ domain = "repository"
 
 [[scenario]]
 id = "CNT-002"
-title = "Параллельные доставки PDF используют разные объекты"
+title = "После сбоя S3 повтор PDF возвращает резерв, дубль не занимает квоту, удаление сохраняет историю"
 layer = "integration"
 domain = "storage_transactions"
 
@@ -75,3 +75,63 @@ id = "CNT-013"
 title = "Ошибка квоты пользователя при PDF-экспорте отменяет резерв квоты проекта"
 layer = "integration"
 domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-014"
+title = "Вложение требует одновременно права на документ и на инцидент или Review"
+layer = "unit"
+domain = "upload_access"
+
+[[scenario]]
+id = "CNT-015"
+title = "PDF доступен только автору с report.read и не превращается во вложение"
+layer = "unit"
+domain = "pdf_access"
+
+[[scenario]]
+id = "CNT-016"
+title = "При остановке воркер завершает доставку или оставляет её без ack по таймауту"
+layer = "unit"
+domain = "consumer"
+
+[[scenario]]
+id = "CNT-017"
+title = "Уведомления документов уходят только в live проекта с автором и версией"
+layer = "unit"
+domain = "messaging"
+
+[[scenario]]
+id = "CNT-018"
+title = "Ссылки проверяются от имени пользователя, фильтр сервисов доступен по пользовательскому Bearer"
+layer = "unit"
+domain = "targets"
+
+[[scenario]]
+id = "CNT-019"
+title = "Проверка Review делает один запрос по проекту и ID с пользовательским Bearer"
+layer = "unit"
+domain = "targets"
+
+[[scenario]]
+id = "CNT-020"
+title = "Создание, подтверждение и привязка файла отклоняют отсутствующую или чужую цель"
+layer = "unit"
+domain = "targets"
+
+[[scenario]]
+id = "CNT-021"
+title = "POST и PUT проверяют сервисы пакетами до 100 UUID и отклоняют устаревший снимок до записи"
+layer = "unit"
+domain = "targets"
+
+[[scenario]]
+id = "CNT-022"
+title = "Проверка ссылок требует project.manage и меняет версию перед поиском документов"
+layer = "unit"
+domain = "targets"
+
+[[scenario]]
+id = "CNT-023"
+title = "После валидации проверка ссылок или удаление проекта блокирует запись; повтор видит актуальные ссылки"
+layer = "integration"
+domain = "repository"

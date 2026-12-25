@@ -8,6 +8,15 @@ DocumentKind = Literal["runbook", "postmortem", "note"]
 TargetType = Literal["service", "incident"]
 
 
+class ReferenceCheck(BaseModel, extra="forbid"):
+    kind: Literal["service"]
+    id: UUID
+
+
+class ReferenceResult(BaseModel):
+    referenced: bool
+
+
 class DocumentLinkIn(BaseModel):
     target_type: TargetType
     target_id: UUID
