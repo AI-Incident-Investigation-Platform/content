@@ -135,3 +135,9 @@ id = "CNT-023"
 title = "После валидации проверка ссылок или удаление проекта блокирует запись; повтор видит актуальные ссылки"
 layer = "integration"
 domain = "repository"
+
+[[scenario]]
+id = "RELEASE-001"
+title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
+layer = "unit"
+domain = "architecture"

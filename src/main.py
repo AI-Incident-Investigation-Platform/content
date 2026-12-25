@@ -84,7 +84,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app(container: AsyncContainer | None = None) -> FastAPI:
-    app = FastAPI(title="AIIP content", lifespan=lifespan)
+    app = FastAPI(title="AIIP content", version=cfg.service.version, lifespan=lifespan)
     app.include_router(router)
     app.include_router(internal_router)
     app.include_router(health_router)
