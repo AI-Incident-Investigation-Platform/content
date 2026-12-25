@@ -1,10 +1,10 @@
 import asyncio
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import httpx
-from aiip_kit.errors import TransientError
+from aiip_kit.errors import DependencyUnavailableError, TransientError
 from aiip_kit.messaging.message import MessageV1
 from aiip_kit.messaging.topology import Destination
 from aiip_kit.service_auth.provider import AuthServiceTokenProvider
@@ -33,10 +33,14 @@ class PdfService:
         self.http = http
         self.tokens = tokens
 
-    async def handle(self, message: MessageV1) -> None:
+    async def handle(self, message: MessageV1, *, last_attempt: bool = False) -> None:
         export_id = UUID(message.data["export_id"])
+        file_id = None
         try:
             item = await self.uow.exports.get_export(export_id, lock=True)
+            if item is not None and item.status == "rendering":
+                await self._recover(export_id)
+                item = await self.uow.exports.get_export(export_id, lock=True)
             if item is None or item.status in {"ready", "failed"}:
                 await self.uow.rollback()
                 return
@@ -76,8 +80,6 @@ class PdfService:
             if len(data) > 26214400:
                 raise ValueError("PDF exceeds file size limit")
             # Each delivery owns its object so a concurrent delivery cannot overwrite the result.
-            file_id = uuid4()
-            key = export_key(project_id, file_id)
             if await self.uow.projects.lock_project(project_id) is not None:
                 await self.uow.rollback()
                 return
@@ -85,6 +87,8 @@ class PdfService:
             if item is None or item.status in {"ready", "failed"}:
                 await self.uow.rollback()
                 return
+            if await self.uow.files.pdf_attempt(export_id) is not None:
+                raise TransientError
             if not await self.uow.quotas.reserve(
                 project_id,
                 actor,
@@ -92,7 +96,10 @@ class PdfService:
                 cfg.service.project_quota_bytes,
                 cfg.service.user_quota_bytes,
             ):
-                raise ValueError("quota exceeded")
+                await self._fail(message, export_id, "quota exceeded")
+                return
+            file_id = uuid4()
+            key = export_key(project_id, file_id)
             self.uow.files.add(
                 File(
                     id=file_id,
@@ -105,18 +112,19 @@ class PdfService:
                     sha256=hashlib.sha256(data).hexdigest(),
                     status="pending",
                     uploaded_by=actor,
+                    target_type="export",
+                    target_id=export_id,
                 )
             )
             await self.uow.commit()
             await self.storage.put(key, data, "application/pdf")
+            deleting = await self.uow.projects.lock_project(project_id)
             item = await self.uow.exports.get_export(export_id, lock=True)
             file = await self.uow.files.get_file(file_id, lock=True)
-            if file is not None:
-                if file.status != "pending":
-                    await self.uow.rollback()
-                    return
+            if file is not None and file.status == "pending":
                 if (
-                    item is None
+                    deleting is not None
+                    or item is None
                     or item.status in {"ready", "failed"}
                     or not await self.uow.accept_message("content.pdf_render", message)
                 ):
@@ -136,34 +144,83 @@ class PdfService:
             # Project cleanup removed the metadata while this attempt was uploading.
             await self.uow.rollback()
             await self.storage.delete(key)
+        except TransientError:
+            await self.uow.rollback()
+            if last_attempt:
+                await self._fail(message, export_id, "PDF retry limit reached", exhausted=True)
+                return
+            raise
         except (
-            httpx.ConnectError,
-            httpx.TimeoutException,
+            httpx.TransportError,
+            DependencyUnavailableError,
             BotoCoreError,
             ClientError,
             SQLAlchemyError,
         ) as exc:
+            await self._abandon(file_id)
+            if last_attempt:
+                await self._fail(message, export_id, "PDF dependency unavailable")
+                return
             raise TransientError from exc
         except httpx.HTTPStatusError as exc:
-            if exc.response.status_code >= 500:
+            if not last_attempt and (
+                exc.response.status_code >= 500 or exc.response.status_code == 429
+            ):
                 raise TransientError from exc
-            await self._fail(message, export_id, exc)
-        except Exception as exc:
-            await self._fail(message, export_id, exc)
+            await self._fail(message, export_id, "report unavailable")
+        except Exception:
+            await self._abandon(file_id)
+            await self._fail(message, export_id, "PDF rendering failed")
 
-    async def _fail(self, message: MessageV1, export_id: UUID, exc: Exception) -> None:
+    async def _abandon(self, file_id: UUID | None) -> None:
+        await self.uow.rollback()
+        if file_id is not None:
+            file = await self.uow.files.get_file(file_id, lock=True)
+            if file is not None and file.status == "pending":
+                file.status = "deleting_pending"
+            await self.uow.commit()
+
+    async def _recover(self, export_id: UUID) -> None:
+        previous = await self.uow.files.pdf_attempt(export_id)
+        if previous is None:
+            return
+        if previous.status == "pending" and previous.created_at > datetime.now(UTC) - timedelta(
+            minutes=15
+        ):
+            raise TransientError
+        previous.status = "deleting_pending"
+        project_id, file_id, key = previous.project_id, previous.id, previous.key
+        await self.uow.commit()
+        await self.storage.delete(key)
+        await self.uow.projects.lock_project(project_id)
+        previous = await self.uow.files.get_file(file_id, lock=True)
+        if previous is not None and previous.status == "deleting_pending":
+            await self.uow.quotas.release(previous)
+            await self.uow.files.delete(previous)
+        await self.uow.commit()
+
+    async def _fail(
+        self, message: MessageV1, export_id: UUID, reason: str, *, exhausted: bool = False
+    ) -> None:
         await self.uow.rollback()
         item = await self.uow.exports.get_export(export_id, lock=True)
-        if (
-            item is None
-            or item.status in {"ready", "failed"}
-            or not await self.uow.accept_message("content.pdf_render", message)
-        ):
+        if item is None or item.status in {"ready", "failed"}:
+            await self.uow.rollback()
+            return
+        pending = await self.uow.files.pdf_attempt(export_id)
+        if pending is not None and pending.status == "pending":
+            if not exhausted:
+                await self.uow.rollback()
+                return
+            # Последняя доставка после падения во время PUT: нет следующего
+            # повтора, который мог бы забрать оставленный резерв.
+            pending.status = "deleting_pending"
+        if not await self.uow.accept_message("content.pdf_render", message):
             await self.uow.rollback()
             return
         item.status, item.error, item.finished_at = (
             "failed",
-            str(exc)[:500],
+            reason,
             datetime.now(UTC),
         )
         await self._finished(message, item, None, item.error)

@@ -15,6 +15,15 @@ class QuotaRepository:
         self, project_id: UUID, actor: UUID, size: int, project_limit: int, user_limit: int
     ) -> bool:
         scopes = [("project", project_id, project_limit), ("user", actor, user_limit)]
+        async with self._session.begin_nested() as reservation:
+            if not await self._reserve_scopes(project_id, size, scopes):
+                await reservation.rollback()
+                return False
+        return True
+
+    async def _reserve_scopes(
+        self, project_id: UUID, size: int, scopes: list[tuple[str, UUID, int]]
+    ) -> bool:
         for scope, owner, _ in scopes:
             await self._session.execute(
                 insert(Quota)
