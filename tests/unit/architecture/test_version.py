@@ -11,11 +11,12 @@ from src.main import create_app
 
 
 @pytest.mark.case(id="RELEASE-001")
-def test_release_version() -> None:
+def test_release_version(monkeypatch: pytest.MonkeyPatch) -> None:
     root = Path(__file__).resolve().parents[3]
     with (root / "pyproject.toml").open("rb") as source:
         version = tomllib.load(source)["project"]["version"]
     assert cfg.service.version == version
+    monkeypatch.setattr(cfg.tracing, "otlp_endpoint", None)
     app = create_app()
     assert app.openapi()["info"]["version"] == version
     record = logging.LogRecord("test", logging.INFO, __file__, 1, "test", (), None)
