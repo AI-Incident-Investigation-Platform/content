@@ -10,6 +10,7 @@ COPY alembic.ini ./
 
 FROM python:3.14-slim
 WORKDIR /app
+COPY pyproject.toml ./
 COPY --from=build /app/.venv ./.venv
 COPY --from=build /app/src ./src
 COPY --from=build /app/alembic ./alembic

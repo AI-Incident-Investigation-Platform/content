@@ -1,4 +1,6 @@
+import tomllib
 from pathlib import Path
+from typing import ClassVar
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field
@@ -20,8 +22,9 @@ PATHS_SOURCES: list[tuple[Path, type[PydanticBaseSettingsSource]]] = [
 
 class Service(BaseModel):
     name: str = "content"
-    # тег образа, его подставляет сборка; на хосте — dev
-    version: str = "dev"
+    version: ClassVar[str] = tomllib.loads(
+        (BASE_DIR / "pyproject.toml").read_text(encoding="utf-8")
+    )["project"]["version"]
     port: int = 8008
     bind_host: str = "0.0.0.0"
     allowed_origins: frozenset[str] = frozenset({"http://localhost", "https://localhost"})

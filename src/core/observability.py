@@ -9,10 +9,13 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.resources import SERVICE_NAME, SERVICE_VERSION, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from src.core.config import cfg
 
 REQUESTS = Counter("content_http_requests_total", "HTTP requests", ["method", "route", "status"])
 DURATION = Histogram("content_http_request_seconds", "HTTP request duration", ["method", "route"])
@@ -25,6 +28,7 @@ class JsonFormatter(logging.Formatter):
             {
                 "timestamp": datetime.now(UTC).isoformat(),
                 "level": record.levelname,
+                "service_version": cfg.service.version,
                 "logger": record.name,
                 "message": record.getMessage(),
                 "trace_id": f"{context.trace_id:032x}" if context.is_valid else None,
@@ -61,7 +65,11 @@ def setup_http_observability(app: FastAPI) -> None:
 def setup_tracing(app: FastAPI, otlp_endpoint: str | None) -> TracerProvider | None:
     if not otlp_endpoint:
         return None
-    provider = TracerProvider()
+    provider = TracerProvider(
+        resource=Resource.create(
+            {SERVICE_NAME: cfg.service.name, SERVICE_VERSION: cfg.service.version}
+        )
+    )
     provider.add_span_processor(
         BatchSpanProcessor(OTLPSpanExporter(endpoint=f"{otlp_endpoint.rstrip('/')}/v1/traces"))
     )
