@@ -5,6 +5,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.db.models import AuditEvent, Export, File
+from src.core.db.repositories.project_cleanup import ProjectCleanupRepository
 
 
 class FileRepository:
@@ -12,16 +13,12 @@ class FileRepository:
         self._session = session
 
     async def get_file(self, file_id: UUID, lock: bool = False) -> File | None:
+        query = select(File).where(
+            File.id == file_id, ProjectCleanupRepository.visible(File.project_id)
+        )
         if lock:
-            return (
-                await self._session.scalars(
-                    select(File)
-                    .where(File.id == file_id)
-                    .with_for_update()
-                    .execution_options(populate_existing=True)
-                )
-            ).one_or_none()
-        return await self._session.get(File, file_id)
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return await self._session.scalar(query)
 
     def add(self, file: File) -> None:
         self._session.add(file)
@@ -59,8 +56,11 @@ class FileRepository:
         await self._session.delete(file)
 
     async def cleanup_schedule(self) -> tuple[datetime | None, bool]:
-        oldest = select(func.min(File.created_at)).where(File.status == "pending")
-        deleting = select(File.id).where(File.status.in_(("deleting_pending", "deleting_ready")))
+        visible = ProjectCleanupRepository.visible(File.project_id)
+        oldest = select(func.min(File.created_at)).where(File.status == "pending", visible)
+        deleting = select(File.id).where(
+            File.status.in_(("deleting_pending", "deleting_ready")), visible
+        )
         created_at, retry = (
             await self._session.execute(select(oldest.scalar_subquery(), deleting.exists()))
         ).one()
@@ -75,7 +75,10 @@ class FileRepository:
         return list(
             (
                 await self._session.scalars(
-                    select(File).where(due).limit(limit).with_for_update(skip_locked=True)
+                    select(File)
+                    .where(due, ProjectCleanupRepository.visible(File.project_id))
+                    .limit(limit)
+                    .with_for_update(skip_locked=True)
                 )
             ).all()
         )

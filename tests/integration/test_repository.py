@@ -9,13 +9,12 @@ import httpx
 import pytest
 from aiip_kit.access.checker import DragonflyAccessChecker, FakeAccessChecker
 from aiip_kit.access.model import Principal
-from aiip_kit.errors import TransientError
 from aiip_kit.messaging.message import MessageV1
 from dishka import Provider, Scope, make_async_container
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
-from src.core.db.models import Base, Document, outbox
+from src.core.db.models import Base, Document, DocumentLink, DocumentVersion, outbox
 from src.core.db.uow import UnitOfWork
 from src.core.di.database import DatabaseProvider
 from src.core.di.services import ApiProvider
@@ -63,6 +62,11 @@ async def test_document_version_and_quota_in_postgres() -> None:
                     assert (doc.current_version, doc.title, doc.updated_by) == (3, "second", editor)
                     assert await uow.documents.current_document(doc.id) == (doc, "")
                     assert version.body == "body"
+                    for outside in (2**64, -(2**64)):
+                        assert not await uow.documents.patch_document(
+                            doc, outside, actor, "x", None
+                        )
+                        assert await uow.documents.get_version(doc.id, outside) is None
                     assert not await uow.quotas.reserve(project, actor, 10, 10, 9)
                     assert await uow.quotas.reserve(project, actor, 10, 10, 10)
                     assert not await uow.quotas.reserve(project, actor, 1, 10, 10)
@@ -72,6 +76,21 @@ async def test_document_version_and_quota_in_postgres() -> None:
                     assert await uow.documents.add_link(doc.id, "service", service)
                     assert await uow.documents.references_service(project, service)
                     assert not await uow.documents.references_service(uuid4(), service)
+                    loaded: list[object] = []
+                    event.listen(
+                        session.sync_session,
+                        "loaded_as_persistent",
+                        lambda _, item: loaded.append(item),
+                    )
+                    history = await uow.documents.list_versions(doc.id)
+                    assert [(v.version, v.body) for v in history] == [
+                        (3, ""),
+                        (2, "body"),
+                        (1, "body"),
+                    ]
+                    links = await uow.documents.list_links(doc.id)
+                    assert {link.target_type for link in links} == {"service", "incident"}
+                    assert not any(isinstance(x, DocumentVersion | DocumentLink) for x in loaded)
                     await uow.documents.delete_document(doc, actor)
                     await session.flush()
                     assert not await uow.documents.references_service(project, service)
@@ -178,8 +197,7 @@ async def test_service_link_race(
                 )
                 async with container() as scope:
                     cleanup = await scope.get(CleanupService)
-                    with pytest.raises(TransientError):
-                        await cleanup.project_deleting(message)
+                    await cleanup.project_deleting(message)
             else:
                 # Ответ потерян после commit. Повтор проверки придёт уже после записи.
                 client.event_hooks["response"].append(lose_response)

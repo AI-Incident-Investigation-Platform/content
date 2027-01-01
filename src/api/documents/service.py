@@ -13,7 +13,6 @@ from src.api.documents.dto import (
 )
 from src.api.exc.content import Missing, Stale
 from src.core.db.dto.document import DocumentDTO
-from src.core.db.dto.document_link import DocumentLinkDTO
 from src.core.db.dto.document_version import DocumentVersionDTO
 from src.core.db.models import Document
 from src.core.db.uow import UnitOfWork
@@ -96,9 +95,9 @@ class DocumentsService:
 
     async def list_versions(self, principal: Principal, document_id: UUID) -> DocumentVersionsData:
         await self._authorize(principal, document_id, "project.read")
-        await self._get_document(document_id)
-        rows = await self.uow.documents.list_versions(document_id)
-        return DocumentVersionsData(tuple(DocumentVersionDTO.from_orm(row) for row in rows))
+        if await self.uow.documents.project_id(document_id) is None:
+            raise Missing
+        return DocumentVersionsData(await self.uow.documents.list_versions(document_id))
 
     async def get_version(
         self, principal: Principal, document_id: UUID, version: int
@@ -196,5 +195,5 @@ class DocumentsService:
         return DocumentData(
             document=DocumentDTO.from_orm(doc),
             body=body,
-            links=tuple(DocumentLinkDTO.from_orm(link) for link in links),
+            links=links,
         )

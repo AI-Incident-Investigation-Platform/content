@@ -10,7 +10,10 @@ import pytest
 from aiip_kit.access.checker import DragonflyAccessChecker, FakeAccessChecker
 from aiip_kit.access.model import Principal
 from aiip_kit.errors import DependencyUnavailableError, NotAuthenticatedError, PermissionDeniedError
+from asyncpg.exceptions import DivisionByZeroError, LockNotAvailableError
 from dishka import Provider, Scope, make_async_container
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from src.api.exc.content import Missing
 from src.api.files.dto import UploadCreateData, UploadTargetData
@@ -19,6 +22,7 @@ from src.core.db.models import Document, File
 from src.core.db.uow import UnitOfWork
 from src.core.di.services import ApiProvider
 from src.core.messaging.service import ContentEvents
+from src.core.observability import REQUESTS
 from src.core.storage import ObjectStorage
 from src.core.targets.client import TargetClient, TargetMissing
 from src.core.user_auth import JwtUserAuthenticator
@@ -141,6 +145,78 @@ async def catalog_client(
                 yield client
         finally:
             await container.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="CNT-IDEM-002")
+async def test_export_header_conflict() -> None:
+    project, key = uuid4(), str(uuid4())
+    principal = Principal(uuid4(), uuid4())
+    access = FakeAccessChecker()
+    access.allow(project, principal.user_id, "report.read")
+    uow = AsyncMock()
+    uow.projects.lock_project.return_value = None
+    uow.exports.creation_key.return_value = Mock(request_hash="different")
+    path = f"/api/v1/projects/{project}/exports"
+    body = {"kind": "document", "target_id": str(uuid4()), "format": "pdf"}
+    async with catalog_client(principal, access, uow, Mock()) as client:
+        for value in ("x" * 15, "x" * 129, key):
+            headers = {"Authorization": "Bearer user", "Idempotency-Key": value}
+            response = await client.post(path, headers=headers, json=body)
+            assert response.status_code == (409 if value == key else 422)
+    uow.exports.creation_key.assert_awaited_once_with(project, principal.user_id, key)
+    uow.enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.case(id="CNT-OPS-002")
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (PoolTimeout("diagnostic"), 503, "dependency_unavailable"),
+        (SQLAlchemyError("diagnostic"), 500, "internal_error"),
+        (DBAPIError("INSERT", None, LockNotAvailableError()), 503, "dependency_unavailable"),
+        (DBAPIError("SELECT", None, DivisionByZeroError()), 500, "internal_error"),
+        (DBAPIError(None, None, LockNotAvailableError()), 500, "internal_error"),
+        (
+            DBAPIError("INSERT", None, LockNotAvailableError(), connection_invalidated=True),
+            500,
+            "internal_error",
+        ),
+        (DBAPIError("LOCK TABLE t NOWAIT", None, LockNotAvailableError()), 500, "internal_error"),
+    ],
+)
+async def test_export_database_error(failure: SQLAlchemyError, status: int, code: str) -> None:
+    project = uuid4()
+    principal = Principal(uuid4(), uuid4())
+    access = FakeAccessChecker()
+    access.allow(project, principal.user_id, "report.read")
+    uow = AsyncMock()
+    uow.projects.lock_project.side_effect = failure
+
+    def count() -> float:
+        return sum(
+            sample.value
+            for metric in REQUESTS.collect()
+            for sample in metric.samples
+            if sample.name == "content_http_requests_total"
+            and sample.labels["method"] == "POST"
+            and sample.labels["route"].endswith("/projects/{project_id}/exports")
+            and sample.labels["status"] == str(status)
+        )
+
+    before = count()
+    async with catalog_client(principal, access, uow, Mock()) as client:
+        response = await client.post(
+            f"/api/v1/projects/{project}/exports",
+            headers={"Authorization": "Bearer user"},
+            json={"kind": "document", "target_id": str(uuid4()), "format": "pdf"},
+        )
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert "diagnostic" not in response.text
+    assert count() == before + 1
+    uow.commit.assert_not_awaited()
 
 
 @pytest.mark.asyncio

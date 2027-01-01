@@ -12,6 +12,7 @@ from dishka import AsyncContainer
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.config import cfg
+from src.core.db.connection import PostgresConnectionRefused
 from src.core.messaging.consumer import consuming
 from src.worker.cleanup.service import CleanupService
 
@@ -29,7 +30,7 @@ def cleanup_consumer(
         QueueSpec(
             name="content.projects-events",
             bindings=[Binding(events_exchange("projects"), "topic", "project.deleting")],
-            transient=(TransientError, SQLAlchemyError),
+            transient=(TransientError, SQLAlchemyError, PostgresConnectionRefused),
         ),
         handle,
     )

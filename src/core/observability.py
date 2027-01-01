@@ -1,9 +1,10 @@
+import asyncio
 import json
 import logging
 import time
 from datetime import UTC, datetime
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Response
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -14,6 +15,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from src.core.config import cfg
 
@@ -45,17 +47,51 @@ def setup_logging() -> None:
     root.setLevel(logging.INFO)
 
 
-def setup_http_observability(app: FastAPI) -> None:
-    @app.middleware("http")
-    async def metrics(request: Request, call_next):
+class MetricsMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in {"/metrics", "/health", "/ready"}:
+            await self._app(scope, receive, send)
+            return
         start = time.monotonic()
-        response = await call_next(request)
-        route = request.scope.get("route")
-        name = getattr(route, "path", "unmatched")
-        if request.url.path not in {"/metrics", "/health", "/ready"}:
-            REQUESTS.labels(request.method, name, str(response.status_code)).inc()
-            DURATION.labels(request.method, name).observe(time.monotonic() - start)
-        return response
+        status: int | None = None
+        fallback = "500"
+
+        async def observe(message: Message) -> None:
+            nonlocal status
+            await send(message)
+            if message["type"] == "http.response.start":
+                status = message["status"]
+
+        try:
+            await self._app(scope, receive, observe)
+        except asyncio.CancelledError:
+            fallback = "cancelled"
+            logging.getLogger(__name__).warning(
+                "HTTP-запрос отменён, отправленный статус: %s",
+                status,
+                extra={"event": "http.cancelled", "status_code": status},
+            )
+            raise
+        except Exception as exc:
+            logging.getLogger(__name__).error(
+                "HTTP-запрос прерван: %s, отправленный статус: %s",
+                type(exc).__name__,
+                status,
+                extra={"event": "http.request", "status_code": status or 500},
+            )
+            raise
+        finally:
+            name = getattr(scope.get("route"), "path", "unmatched")
+            label = str(status) if status is not None else fallback
+            REQUESTS.labels(scope["method"], name, label).inc()
+            DURATION.labels(scope["method"], name).observe(time.monotonic() - start)
+
+
+def setup_http_observability(app: FastAPI) -> None:
+    app.add_middleware(MetricsMiddleware)
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics_endpoint() -> Response:

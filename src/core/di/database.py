@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 
 from dishka import Provider, Scope, provide
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from src.core.config import cfg
+from src.core.db.connection import check_connection, connect
 from src.core.db.uow import UnitOfWork
 
 
@@ -25,6 +27,8 @@ class DatabaseProvider(Provider):
             max_overflow=cfg.database.max_overflow,
             pool_timeout=cfg.database.pool_timeout,
         )
+        event.listen(engine.sync_engine, "do_connect", connect)
+        event.listen(engine.sync_engine, "checkout", check_connection)
         try:
             yield engine
         finally:

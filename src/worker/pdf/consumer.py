@@ -9,6 +9,7 @@ from dishka import AsyncContainer
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.core.config import cfg
+from src.core.db.connection import PostgresConnectionRefused
 from src.core.messaging.consumer import consuming
 from src.worker.pdf.service import PdfService
 
@@ -19,7 +20,7 @@ def pdf_queue_spec() -> QueueSpec:
         bindings=[Binding(commands_exchange("content"), "direct", "pdf.render")],
         prefetch=cfg.pdf.queue_prefetch,
         max_length=cfg.pdf.queue_max_messages,
-        transient=(TransientError, SQLAlchemyError),
+        transient=(TransientError, SQLAlchemyError, PostgresConnectionRefused),
     )
 
 

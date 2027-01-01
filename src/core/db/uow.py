@@ -27,6 +27,9 @@ class UnitOfWork:
         self._inbox = InboxGuard(inbox)
         self._outbox = OutboxWriter(outbox)
 
+    async def flush(self) -> None:
+        await self._session.flush()
+
     async def commit(self) -> None:
         await self._session.commit()
 
