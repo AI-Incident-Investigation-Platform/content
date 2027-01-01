@@ -1,4 +1,34 @@
 [[scenario]]
+id = "CNT-IDEM-002"
+title = "POST экспорта проверяет длину ключа и возвращает 409 при конфликте"
+layer = "unit"
+domain = "exports"
+
+[[scenario]]
+id = "CNT-IDEM-001"
+title = "Повтор экспорта после гонки и потери ответа сохраняет один экспорт и одну команду до удаления проекта"
+layer = "integration"
+domain = "exports"
+
+[[scenario]]
+id = "CNT-OPS-003"
+title = "При отмене HTTP учитывается только успешно отправленный статус"
+layer = "unit"
+domain = "http"
+
+[[scenario]]
+id = "CNT-OPS-002"
+title = "Экспорт отличает занятость пула и таймаут блокировки от внутренних ошибок БД"
+layer = "unit"
+domain = "exports"
+
+[[scenario]]
+id = "CNT-OPS-001"
+title = "Проба готовности восстанавливается после таймаутов пула и Dragonfly"
+layer = "unit"
+domain = "health"
+
+[[scenario]]
 id = "CNT-001"
 title = "Версии документа и квоты сохраняются в PostgreSQL"
 layer = "integration"
@@ -141,3 +171,57 @@ id = "RELEASE-001"
 title = "Версия сервиса и OpenAPI совпадает с версией проекта в pyproject.toml"
 layer = "unit"
 domain = "architecture"
+
+[[scenario]]
+id = "CNT-DEPLOY-001"
+title = "Выкатка передаёт новый образ обоим Deployment и ждёт rollout только после успешного apply"
+layer = "unit"
+domain = "tooling"
+
+[[scenario]]
+id = "CNT-DB-002"
+title = "Пул заменяет закрытое соединение до выдачи и повторно использует замену"
+layer = "integration"
+domain = "database"
+
+[[scenario]]
+id = "CNT-DB-001"
+title = "Отказ открытия PostgreSQL означает недоступность зависимости и повтор очистки и PDF"
+layer = "unit"
+domain = "database"
+
+[[scenario]]
+id = "CNT-DEPLOY-002"
+title = "Выкатка останавливается до apply при отсутствии или подмене образа HTTP или PDF"
+layer = "unit"
+domain = "tooling"
+
+[[scenario]]
+id = "CNT-024"
+title = "Удаление проверяет неизменяемые связи одним результатом и освобождает обе квоты за один запрос"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-025"
+title = "Таймаут останавливает активный рендер PDF и фиксирует один отказ без резерва"
+layer = "integration"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-026"
+title = "Пустой префикс при незавершённом PUT не подтверждает удаление проекта"
+layer = "unit"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-027"
+title = "Реплика с ранним пустым LIST ждёт удаления ключа, замеченного другой репликой"
+layer = "unit"
+domain = "storage_transactions"
+
+[[scenario]]
+id = "CNT-028"
+title = "После удаления проекта воркер сохраняет завершение PUT до компенсации без выдачи PDF"
+layer = "unit"
+domain = "storage_transactions"

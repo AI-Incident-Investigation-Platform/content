@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from uuid import UUID, uuid4
 
 import httpx
@@ -39,8 +40,7 @@ class PdfService:
         try:
             item = await self.uow.exports.get_export(export_id, lock=True)
             if item is not None and item.status == "rendering":
-                await self._recover(export_id)
-                item = await self.uow.exports.get_export(export_id, lock=True)
+                item = await self._recover(item)
             if item is None or item.status in {"ready", "failed"}:
                 await self.uow.rollback()
                 return
@@ -52,13 +52,11 @@ class PdfService:
                 item.requested_by,
             )
             if kind == "document":
-                doc = await self.uow.documents.get_document(target_id)
-                if doc is None or doc.project_id != project_id:
+                current = await self.uow.documents.current_document(target_id)
+                if current is None or current[0].project_id != project_id:
                     raise ValueError("document missing")
-                version = await self.uow.documents.get_version(doc.id, doc.current_version)
-                if version is None:
-                    raise ValueError("document version missing")
-                title, body = doc.title, version.body
+                doc, body = current
+                title = doc.title
             else:
                 title, body = "Investigation report", ""
             await self.uow.commit()
@@ -73,10 +71,15 @@ class PdfService:
                 title, body = format_report_payload(response.json(), project_id)
                 if len(body.encode()) > 1048576:
                     raise ValueError("report exceeds PDF input limit")
-            data = await asyncio.wait_for(
-                asyncio.to_thread(render_pdf, title, body, cfg.pdf.max_pages),
-                timeout=cfg.pdf.render_timeout_seconds,
-            )
+            stop = Event()
+            try:
+                data = await asyncio.wait_for(
+                    asyncio.to_thread(render_pdf, title, body, cfg.pdf.max_pages, stop),
+                    timeout=cfg.pdf.render_timeout_seconds,
+                )
+            except asyncio.CancelledError, TimeoutError:
+                stop.set()
+                raise
             if len(data) > 26214400:
                 raise ValueError("PDF exceeds file size limit")
             # Each delivery owns its object so a concurrent delivery cannot overwrite the result.
@@ -118,13 +121,18 @@ class PdfService:
             )
             await self.uow.commit()
             await self.storage.put(key, data, "application/pdf")
-            deleting = await self.uow.projects.lock_project(project_id)
+            if await self.uow.projects.lock_project(project_id) is not None:
+                # Успешный PUT тоже подтверждает наличие ключа. Сначала сохраняем
+                # прогресс, чтобы падение после компенсации не оставило вечный pending.
+                await self.uow.projects.mark_listed(project_id, [key])
+                await self.uow.commit()
+                await self.storage.delete(key)
+                return
             item = await self.uow.exports.get_export(export_id, lock=True)
             file = await self.uow.files.get_file(file_id, lock=True)
             if file is not None and file.status == "pending":
                 if (
-                    deleting is not None
-                    or item is None
+                    item is None
                     or item.status in {"ready", "failed"}
                     or not await self.uow.accept_message("content.pdf_render", message)
                 ):
@@ -141,7 +149,7 @@ class PdfService:
                 await self._finished(message, item, file_id, None)
                 await self.uow.commit()
                 return
-            # Project cleanup removed the metadata while this attempt was uploading.
+            # Обычная уборка могла удалить просроченную попытку во время PUT.
             await self.uow.rollback()
             await self.storage.delete(key)
         except TransientError:
@@ -180,10 +188,11 @@ class PdfService:
                 file.status = "deleting_pending"
             await self.uow.commit()
 
-    async def _recover(self, export_id: UUID) -> None:
+    async def _recover(self, item: Export) -> Export | None:
+        export_id = item.id
         previous = await self.uow.files.pdf_attempt(export_id)
         if previous is None:
-            return
+            return item
         if previous.status == "pending" and previous.created_at > datetime.now(UTC) - timedelta(
             minutes=15
         ):
@@ -192,12 +201,13 @@ class PdfService:
         project_id, file_id, key = previous.project_id, previous.id, previous.key
         await self.uow.commit()
         await self.storage.delete(key)
-        await self.uow.projects.lock_project(project_id)
+        await self.uow.projects.acquire_project_lock(project_id)
         previous = await self.uow.files.get_file(file_id, lock=True)
         if previous is not None and previous.status == "deleting_pending":
             await self.uow.quotas.release(previous)
             await self.uow.files.delete(previous)
         await self.uow.commit()
+        return await self.uow.exports.get_export(export_id, lock=True)
 
     async def _fail(
         self, message: MessageV1, export_id: UUID, reason: str, *, exhausted: bool = False

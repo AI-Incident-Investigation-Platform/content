@@ -1,7 +1,10 @@
+import asyncio
+from threading import Event
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from reportlab.platypus import Paragraph
 
 from src.api.documents.v1.schemas import DocumentCreate, DocumentPatch
 from src.api.files.v1.schemas import UploadCreate
@@ -43,10 +46,24 @@ def test_upload_rejects_excess_size_and_unsupported_mime() -> None:
 
 
 @pytest.mark.case(id="CNT-008")
-def test_pdf_render_is_real_pdf_and_enforces_page_limit() -> None:
+def test_pdf_render_is_real_pdf_and_enforces_page_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     assert render_pdf("Title", "hello", max_pages=100).startswith(b"%PDF-")
     with pytest.raises(ValueError, match="page limit"):
         render_pdf("Title", "\n".join("line" for _ in range(300)), max_pages=1)
+    stop = Event()
+    draw = Paragraph.draw
+    draws = 0
+
+    def cancel_after_title(paragraph: Paragraph) -> None:
+        nonlocal draws
+        draw(paragraph)
+        draws += 1
+        stop.set()
+
+    monkeypatch.setattr(Paragraph, "draw", cancel_after_title)
+    with pytest.raises(asyncio.CancelledError):
+        render_pdf("Title", "line\n" * 100, 100, stop)
+    assert draws == 1
 
 
 @pytest.mark.case(id="CNT-009")

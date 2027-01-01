@@ -5,6 +5,8 @@ from sqlalchemy import delete, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.core.db.dto.document_link import DocumentLinkDTO
+from src.core.db.dto.document_version import DocumentVersionDTO
 from src.core.db.models import (
     Attachment,
     AuditEvent,
@@ -12,6 +14,7 @@ from src.core.db.models import (
     DocumentLink,
     DocumentVersion,
 )
+from src.core.db.repositories.project_cleanup import ProjectCleanupRepository
 
 
 class DocumentRepository:
@@ -19,42 +22,51 @@ class DocumentRepository:
         self.s = session
 
     async def get_document(self, document_id: UUID, *, lock: bool = False) -> Document | None:
-        return await self.s.get(Document, document_id, with_for_update=True if lock else None)
+        query = select(Document).where(
+            Document.id == document_id, ProjectCleanupRepository.visible(Document.project_id)
+        )
+        return await self.s.scalar(query.with_for_update() if lock else query)
 
     async def project_id(self, document_id: UUID) -> UUID | None:
-        return await self.s.scalar(select(Document.project_id).where(Document.id == document_id))
+        return await self.s.scalar(
+            select(Document.project_id).where(
+                Document.id == document_id, ProjectCleanupRepository.visible(Document.project_id)
+            )
+        )
 
     async def current_document(self, document_id: UUID) -> tuple[Document, str] | None:
         result = await self.s.execute(
             select(Document, DocumentVersion.body)
             .join(DocumentVersion)
-            .where(Document.id == document_id, DocumentVersion.version == Document.current_version)
+            .where(
+                Document.id == document_id,
+                DocumentVersion.version == Document.current_version,
+                ProjectCleanupRepository.visible(Document.project_id),
+            )
         )
         row = result.one_or_none()
         return (row[0], row[1]) if row is not None else None
 
     async def get_version(self, document_id: UUID, version: int) -> DocumentVersion | None:
+        if not 1 <= version < 2**31:
+            return None
         return await self.s.get(DocumentVersion, (document_id, version))
 
-    async def list_versions(self, document_id: UUID) -> list[DocumentVersion]:
-        return list(
-            (
-                await self.s.scalars(
-                    select(DocumentVersion)
-                    .where(DocumentVersion.document_id == document_id)
-                    .order_by(DocumentVersion.version.desc())
-                )
-            ).all()
+    async def list_versions(self, document_id: UUID) -> tuple[DocumentVersionDTO, ...]:
+        rows = await self.s.execute(
+            select(DocumentVersion.__table__)
+            .where(DocumentVersion.document_id == document_id)
+            .order_by(DocumentVersion.version.desc())
         )
+        return tuple(DocumentVersionDTO.from_orm(row) for row in rows)
 
-    async def list_links(self, document_id: UUID) -> list[DocumentLink]:
-        return list(
-            (
-                await self.s.scalars(
-                    select(DocumentLink).where(DocumentLink.document_id == document_id)
-                )
-            ).all()
+    async def list_links(self, document_id: UUID) -> tuple[DocumentLinkDTO, ...]:
+        rows = await self.s.execute(
+            select(DocumentLink.target_type, DocumentLink.target_id).where(
+                DocumentLink.document_id == document_id
+            )
         )
+        return tuple(DocumentLinkDTO.from_orm(row) for row in rows)
 
     async def references_service(self, project_id: UUID, service_id: UUID) -> bool:
         linked = (
@@ -77,7 +89,9 @@ class DocumentRepository:
         target_id: UUID | None,
         cursor: UUID | None,
     ) -> list[Document]:
-        query = select(Document).where(Document.project_id == project_id)
+        query = select(Document).where(
+            Document.project_id == project_id, ProjectCleanupRepository.visible(Document.project_id)
+        )
         if kind:
             query = query.where(Document.kind == kind)
         if target_type and target_id:
@@ -120,6 +134,8 @@ class DocumentRepository:
     async def patch_document(
         self, doc: Document, expected: int, actor: UUID, title: str | None, body: str | None
     ) -> DocumentVersion | None:
+        if not 1 <= expected < 2**31:
+            return None
         # UPDATE FROM проверяет и номер, и наличие исходной версии одним запросом.
         result = await self.s.execute(
             update(Document)

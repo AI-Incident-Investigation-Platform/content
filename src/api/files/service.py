@@ -130,12 +130,8 @@ class FilesService:
                 raise Missing
             permission = "report.read"
         else:
-            attachments = await self.uow.attachments.list_for_file(file_id)
-            permission = (
-                "report.read"
-                if any(a.target_type in {"incident", "review"} for a in attachments)
-                else "project.read"
-            )
+            immutable = await self.uow.attachments.has_immutable_attachment(file_id)
+            permission = "report.read" if immutable else "project.read"
         await self.uow.rollback()
         await self._access.require(principal, project_id, permission)
         url, expires = await self._storage.download_url(key)
@@ -159,8 +155,7 @@ class FilesService:
         file = await self.uow.files.get_file(file_id, lock=True)
         if file is None:
             raise Missing
-        attachments = await self.uow.attachments.list_for_file(file_id)
-        if any(a.target_type in {"incident", "review"} for a in attachments):
+        if await self.uow.attachments.has_immutable_attachment(file_id):
             raise Conflict("incident and review attachments are immutable")
         if file.status in {"ready", "pending"}:
             file.status = f"deleting_{file.status}"
@@ -171,7 +166,7 @@ class FilesService:
             await self._storage.delete(key)
         except (BotoCoreError, ClientError) as exc:
             raise DependencyUnavailableError("s3") from exc
-        await self.uow.projects.lock_project(project_id)
+        await self.uow.projects.acquire_project_lock(project_id)
         file = await self.uow.files.get_file(file_id, lock=True)
         if file is None:
             return

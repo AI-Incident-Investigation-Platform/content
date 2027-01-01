@@ -18,6 +18,8 @@ url = "http://incidents.apps:8006"
 timeout = 30
 
 [s3]
+# Только после проверки закрытого доступа и маршрута из README:
+# public_endpoint = "http://s3.localhost"
 # Снижать TTL после истечения ссылок, выпущенных с прежним значением.
 upload_url_ttl_seconds = 900
 

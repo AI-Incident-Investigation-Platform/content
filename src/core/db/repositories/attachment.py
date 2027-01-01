@@ -11,12 +11,12 @@ class AttachmentRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def list_for_file(self, file_id: UUID) -> list[Attachment]:
-        return list(
-            (
-                await self._session.scalars(select(Attachment).where(Attachment.file_id == file_id))
-            ).all()
+    async def has_immutable_attachment(self, file_id: UUID) -> bool:
+        immutable = select(Attachment.file_id).where(
+            Attachment.file_id == file_id,
+            Attachment.target_type.in_(("incident", "review")),
         )
+        return bool(await self._session.scalar(select(immutable.exists())))
 
     async def attach(self, file_id: UUID, target_type: str, target_id: UUID, actor: UUID) -> None:
         await self._session.execute(

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import update
+from sqlalchemy import tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -70,13 +70,12 @@ class QuotaRepository:
         column = (
             Quota.used_bytes if file.status in {"ready", "deleting_ready"} else Quota.reserved_bytes
         )
-        for scope, owner in (("project", file.project_id), ("user", file.uploaded_by)):
-            await self._session.execute(
-                update(Quota)
-                .where(
-                    Quota.project_id == file.project_id,
-                    Quota.scope == scope,
-                    Quota.owner_id == owner,
-                )
-                .values({column: column - file.size})
+        owners = [("project", file.project_id), ("user", file.uploaded_by)]
+        await self._session.execute(
+            update(Quota)
+            .where(
+                Quota.project_id == file.project_id,
+                tuple_(Quota.scope, Quota.owner_id).in_(owners),
             )
+            .values({column: column - file.size})
+        )

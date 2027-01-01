@@ -38,7 +38,7 @@ class CleanupService:
                 await self._storage.delete(key)
             except BotoCoreError, ClientError:
                 continue
-            await self.uow.projects.lock_project(project_id)
+            await self.uow.projects.acquire_project_lock(project_id)
             file = await self.uow.files.get_file(file_id, lock=True)
             if file is None or file.status not in {"deleting_pending", "deleting_ready"}:
                 await self.uow.rollback()
@@ -74,14 +74,27 @@ class CleanupService:
             await self.uow.rollback()
             return
         not_before = tombstone.deleting_since + timedelta(seconds=cfg.s3.upload_url_ttl_seconds)
-        await self.uow.commit()
         if now < not_before:
-            raise TransientError
+            # Следующий запрос пришлёт projects.maintain, пока участник не подтвердил очистку.
+            await self.uow.commit()
+            return
+        # Проверка до LIST: другая реплика может увидеть PUT и пометить ключ
+        # после нашего пустого ответа, но ещё не успеть удалить объект.
+        pending = await self.uow.projects.has_pending(project_id)
+        await self.uow.commit()
         try:
-            await self._storage.delete_project_objects(project_id)
+            while keys := await self._storage.project_keys(project_id):
+                # После сбоя между DELETE и commit пустой LIST уже не докажет, что PUT был.
+                await self.uow.projects.mark_listed(project_id, keys)
+                if pending:
+                    pending = await self.uow.projects.has_pending(project_id)
+                await self.uow.commit()
+                await self._storage.delete_keys(keys)
         except (BotoCoreError, ClientError) as exc:
             raise TransientError from exc
-        await self.uow.projects.lock_project(project_id)
+        if pending:
+            return
+        await self.uow.projects.acquire_project_lock(project_id)
         if not await self.uow.accept_message("content.project_deleting", message):
             await self.uow.rollback()
             return

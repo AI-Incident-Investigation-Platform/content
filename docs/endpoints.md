@@ -19,7 +19,7 @@ or quota, `412` stale document version, `422` bad input, `503` dependency.
 | GET | `/files/{id}` | — | `FileLink` | `project.read`; incident/review attachments: `report.read`; export: requester with `report.read` |
 | DELETE | `/files/{id}` | — | `204` | uploader or `document.write`; export: requester with `report.read` |
 | PUT/DELETE | `/attachments/{type}/{target_id}/{file_id}` | — | `204` | document: `document.write`; incident: `incident.manage`; review: `review.write` |
-| POST | `/projects/{id}/exports` | `ExportCreate` | `202 Export` | `report.read` |
+| POST | `/projects/{id}/exports` | `ExportCreate`, optional `Idempotency-Key` (16–128 characters) | `202 Export`, `409` on key conflict | `report.read` |
 | GET | `/exports/{id}` | — | `Export` | requester with `report.read` |
 
 `Document` has `id`, `project_id`, `kind`, `title`, `version`, Markdown
